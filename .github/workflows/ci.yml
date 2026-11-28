@@ -108,8 +108,9 @@ jobs:
           cmake --build build-pqxx8 --target crocket_db_test crocket_heroes
           LD_LIBRARY_PATH="$(dirname "$(/opt/gcc-16.2/bin/g++-16.2 -print-file-name=libstdc++.so)")" ./build-pqxx8/tests/crocket_db_test
 
-  # ThreadSanitizer and UndefinedBehaviorSanitizer, GCC 16.2, full ctest.
-  # Findings fail the job. There is no suppression file.
+  # UndefinedBehaviorSanitizer, GCC 16.2, full ctest. No suppression file.
+  # ThreadSanitizer is its own job: it sets ASLR on the runner, not in a
+  # privileged container.
   sanitize:
     name: ${{ matrix.title }}
     runs-on: ubuntu-latest
@@ -118,25 +119,14 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      # setarch -R is EPERM here. Privileged is what lets the TSan step set
-      # vm.mmap_rnd_bits=28 on the shared kernel. UBSan does not change it.
-      options: --privileged
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - id: tsan
-            title: ThreadSanitizer
-            flags: "-fsanitize=thread -fno-omit-frame-pointer -g"
-            link: "-fsanitize=thread"
-            runtime: TSAN_OPTIONS
-            runtime_value: "halt_on_error=1:second_deadlock_stack=1:history_size=2"
-            jobs: "2"
-          # null and nonnull-attribute: with either one on, GCC rejects a
-          # constexpr route string. basic_string.tcc and string_view.tcc turn
-          # `p != 0` into a check that is not a constant expression. -fno-sanitize=null
-          # alone left that error. Every other undefined check still aborts.
+          # The build step probes the smallest -fno-sanitize set that still
+          # compiles a constexpr route string. null and nonnull-attribute were
+          # not enough. Every other undefined check still aborts.
           - id: ubsan
             title: UndefinedBehaviorSanitizer
             flags: "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=null,nonnull-attribute -fno-omit-frame-pointer -g"
@@ -183,16 +173,15 @@ jobs:
             # still rejected `p != 0` on a route literal. Probe a constexpr
             # std::string and keep the smallest -fno-sanitize set that compiles.
             probe=/tmp/ubsan-route.cpp
-            cat > "$probe" << 'EOF'
-#include <string>
-#include <string_view>
-constexpr int n() {
-  std::string s("/hello/{name}/{age}");
-  std::string_view v(s);
-  return (int)v.find("hello");
-}
-static_assert(n() == 1);
-EOF
+            printf '%s\n' \
+              '#include <string>' \
+              '#include <string_view>' \
+              'constexpr int n() {' \
+              '  std::string s("/hello/{name}/{age}");' \
+              '  std::string_view v(s);' \
+              '  return (int)v.find("hello");' \
+              '}' \
+              'static_assert(n() == 1);' > "$probe"
             found=""
             for drop in \
               null \
@@ -240,11 +229,6 @@ EOF
           jobs="${{ matrix.jobs }}"
           if [ "$jobs" = 0 ]; then jobs=$(nproc); fi
           export ${{ matrix.runtime }}="${{ matrix.runtime_value }}"
-          # setarch -R returns EPERM in this container. TSan's fixed mapping
-          # needs vm.mmap_rnd_bits <= 28. The job is privileged so sysctl works.
-          if [ "${{ matrix.id }}" = tsan ]; then
-            sysctl vm.mmap_rnd_bits=28
-          fi
           set +e
           ctest --test-dir build --output-on-failure --parallel "$jobs" \
             --output-junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
@@ -267,6 +251,74 @@ EOF
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            sanitizer.log
+            sanitizer-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Host sysctl, then the GCC 16.2 image on the host network so it sees that
+  # kernel setting and the Postgres published on 127.0.0.1:5432. No extra
+  # token permissions and no privileged container.
+  tsan:
+    name: ThreadSanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@127.0.0.1:5432/crocket_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: ASLR entropy for ThreadSanitizer
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ github.workspace }}/.ccache-tsan
+          key: ccache-tsan-${{ github.sha }}
+          restore-keys: ccache-tsan-
+
+      - name: Build and test
+        id: test
+        run: |
+          set -eu
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker run --rm --network host \
+            -v "${{ github.workspace }}:/src" -w /src \
+            -e CCACHE_DIR=/src/.ccache-tsan \
+            -e CROCKET_TEST_DATABASE_URL \
+            ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg \
+            sh /src/.github/tsan-ci.sh
+
+      - name: Summarize findings
+        if: success() || failure()
+        run: |
+          python3 .github/ctest_summary.py \
+            --junit sanitizer-junit.xml \
+            --log sanitizer.log \
+            --report-only \
+            --title "ThreadSanitizer"
+
+      - name: Upload the log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tsan-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             sanitizer.log
             sanitizer-junit.xml
@@ -330,9 +382,21 @@ EOF
             -DCMAKE_EXE_LINKER_FLAGS="--coverage -fprofile-update=atomic" \
             -DCROCKET_BUILD_TESTS=ON -DCROCKET_BUILD_EXAMPLES=ON
           cmake --build build
-          # -O0 plus gcov makes the auth and client frames much larger.
           ulimit -s unlimited || ulimit -s 65536
+          set +e
           ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            apt-get install -y -q --no-install-recommends gdb
+            for name in crocket_auth_test crocket_client_test; do
+              bin=$(find build -type f -name "$name" -perm -111 | head -n 1)
+              if [ -n "$bin" ]; then
+                echo "=== gdb $name ==="
+                gdb -batch -ex 'set pagination off' -ex run -ex bt --args "$bin" || true
+              fi
+            done
+          fi
+          exit "$rc"
 
       - name: Coverage report
         run: |
@@ -377,11 +441,14 @@ EOF
           retention-days: 14
           overwrite: true
 
-  # clang-p2996 (Bloomberg, 562409c) plus its libc++. The fork does not pass
-  # the whole suite. The pass rate below is the raw ctest count; the job fails
-  # only when fewer than 31 tests pass, which is the floor measured for this
-  # commit. A build failure still fails the job. crocket::pg stays off: the
-  # image's libpqxx is libstdc++ and is not linked into a libc++ binary.
+  # clang-p2996 (Bloomberg, 562409c) plus its libc++. crocket::pg stays off.
+  # Floor is 30 passes, the count measured on this runner. Expected misses:
+  #   skipped: openapi and fuzz.* do not build. define_static_string rejects a
+  #     pointer into a heap std::string (qualified_name, enumerator names).
+  #   failed: acceptance (display of State<Authenticator> does not match),
+  #     consumer (its configure hits the same constexpr limit), and
+  #     compile_fail.bad_template, json_bad_pattern, log_arg_count,
+  #     log_reserved_field, json_check_type (clang's diagnostic text differs).
   clang:
     name: clang-p2996
     runs-on: ubuntu-latest

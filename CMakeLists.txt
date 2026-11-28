@@ -8,6 +8,12 @@ option(CROCKET_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 # ./dev fuzz: crocket and the fuzz targets report coverage to tests/fuzz, so
 # inputs that reach new code are kept and mutated further.
 option(CROCKET_FUZZ_COVERAGE "Instrument crocket for coverage-guided fuzzing" OFF)
+# OFF when crocket is fetched into another build, so that project's install
+# does not also install this package. ON for a standalone `cmake --install`.
+option(CROCKET_INSTALL "Install crocket as a CMake package" ${PROJECT_IS_TOP_LEVEL})
+if(CROCKET_INSTALL)
+  include(GNUInstallDirs)
+endif()
 
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -103,9 +109,19 @@ if(_crocket_cc STREQUAL "gnu")
 endif()
 set(CROCKET_COMPILER "${_crocket_cc}-${CMAKE_CXX_COMPILER_VERSION}")
 configure_file(cmake/version.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/crocket/version.hpp @ONLY)
-target_include_directories(crocket PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_include_directories(crocket PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# Users of crocket need C++26 and reflection too, so both are PUBLIC.
+# BUILD_INTERFACE keeps FetchContent and in-tree builds on the source and
+# generated trees. INSTALL_INTERFACE is the prefix, where version.hpp is
+# installed next to the other headers.
+if(NOT CMAKE_INSTALL_INCLUDEDIR)
+  set(CMAKE_INSTALL_INCLUDEDIR include)
+endif()
+target_include_directories(crocket PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+# Users of crocket need C++26 and GCC's -freflection too, so both are PUBLIC.
+# The installed target carries the same properties: a consumer does not add
+# them by hand.
 target_compile_features(crocket PUBLIC cxx_std_26)
 target_compile_options(crocket PUBLIC $<$<CXX_COMPILER_ID:GNU>:-freflection>)
 target_compile_options(crocket PRIVATE -Wall -Wextra)
@@ -147,7 +163,13 @@ endif()
 if(CROCKET_HAS_PG)
   add_library(crocket_pg STATIC src/db.cpp)
   add_library(crocket::pg ALIAS crocket_pg)
-  target_link_libraries(crocket_pg PUBLIC crocket ${_crocket_pqxx})
+  # The build links whichever libpqxx was found. The installed component always
+  # names libpqxx::pqxx; crocketConfig.cmake creates that target from libpqxx's
+  # CMake package or, failing that, from pkg-config.
+  target_link_libraries(crocket_pg PUBLIC crocket
+    $<BUILD_INTERFACE:${_crocket_pqxx}>
+    $<INSTALL_INTERFACE:libpqxx::pqxx>)
+  set_target_properties(crocket_pg PROPERTIES EXPORT_NAME pg)
   target_compile_options(crocket_pg PRIVATE -Wall -Wextra)
   message(STATUS "crocket: crocket::pg enabled (libpqxx; the crocket::db API on Postgres)")
 else()
@@ -196,6 +218,7 @@ endif()
 if(CROCKET_HAS_CLIENT)
   add_library(crocket_client STATIC src/client.cpp)
   add_library(crocket::client ALIAS crocket_client)
+  set_target_properties(crocket_client PROPERTIES EXPORT_NAME client)
   target_link_libraries(crocket_client PUBLIC crocket PRIVATE libh2o-evloop OpenSSL::SSL)
   target_include_directories(crocket_client SYSTEM PRIVATE ${CROCKET_H2O_INCLUDE_DIRS})
   target_compile_definitions(crocket_client PRIVATE ${CROCKET_H2O_DEFINITIONS})
@@ -215,9 +238,12 @@ endif()
 if(CROCKET_HAS_AUTH)
   add_library(crocket_auth STATIC src/auth/jwt.cpp src/auth/jwks.cpp src/auth/oidc.cpp)
   add_library(crocket::auth ALIAS crocket_auth)
-  # JWKS and discovery go through crocket::client. Crypto stays for JWT verification.
+  set_target_properties(crocket_auth PROPERTIES EXPORT_NAME auth)
+  # JWKS and discovery go through the client. Crypto stays for JWT verification.
   # PUBLIC so an app that links only crocket::auth still links the client.
-  target_link_libraries(crocket_auth PUBLIC crocket crocket::client PRIVATE OpenSSL::Crypto)
+  # The real target, not the alias: install(EXPORT) cannot depend on an alias.
+  # In-tree callers still use crocket::client.
+  target_link_libraries(crocket_auth PUBLIC crocket crocket_client PRIVATE OpenSSL::Crypto)
   target_compile_options(crocket_auth PRIVATE -Wall -Wextra)
   message(STATUS "crocket: crocket::auth enabled (JWT/OIDC; JWKS via crocket::client)")
 endif()
@@ -284,4 +310,77 @@ endif()
 if(CROCKET_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+# ---- install ----------------------------------------------------------------
+# find_package(crocket CONFIG) / crocket::crocket. Optional components pg,
+# client and auth are separate export files, included only when requested, and
+# only installed when that library was built. libh2o-evloop is in the core
+# export as crocket::h2o-evloop because the static library needs it at link
+# time; it is not a component and its headers are not installed.
+if(CROCKET_INSTALL)
+  include(CMakePackageConfigHelpers)
+  install(TARGETS crocket libh2o-evloop
+    EXPORT crocketTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(EXPORT crocketTargets
+    FILE crocketTargets.cmake
+    NAMESPACE crocket::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crocket)
+  install(DIRECTORY include/crocket
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    FILES_MATCHING PATTERN "*.hpp")
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/generated/crocket/version.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/crocket)
+
+  if(CROCKET_HAS_PG)
+    install(TARGETS crocket_pg
+      EXPORT crocketPgTargets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(EXPORT crocketPgTargets
+      FILE crocketPgTargets.cmake
+      NAMESPACE crocket::
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crocket)
+  endif()
+  if(CROCKET_HAS_CLIENT)
+    install(TARGETS crocket_client
+      EXPORT crocketClientTargets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(EXPORT crocketClientTargets
+      FILE crocketClientTargets.cmake
+      NAMESPACE crocket::
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crocket)
+  endif()
+  if(CROCKET_HAS_AUTH)
+    install(TARGETS crocket_auth
+      EXPORT crocketAuthTargets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(EXPORT crocketAuthTargets
+      FILE crocketAuthTargets.cmake
+      NAMESPACE crocket::
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crocket)
+  endif()
+
+  # SameMinorVersion matches the 0.x policy in CHANGELOG: find_package(crocket 0.5)
+  # accepts a later 0.5.x, and a minor bump (0.6) is a new compatibility line
+  # because it may break the API. Patch releases stay compatible.
+  write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/crocketConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion)
+  configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/crocketConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/crocketConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crocket
+    NO_SET_AND_CHECK_MACRO
+    NO_CHECK_REQUIRED_COMPONENTS_MACRO)
+  install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/crocketConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/crocketConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/crocket)
 endif()

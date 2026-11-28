@@ -33,6 +33,14 @@ already exists.
   ([#66](https://github.com/sean3z/crocket/pull/66)).
 
 ### Added
+- **CMake package.** `cmake --install` exports `crocket::crocket` for
+  `find_package(crocket CONFIG REQUIRED)`. C++26 and `-freflection` travel with
+  the target. `pg`, `client`, and `auth`
+  are optional components and resolve only when that library was built. The
+  pinned h2o static library is installed inside the package; OpenSSL, zlib, and
+  Threads are found for the consumer. Version compatibility is
+  `SameMinorVersion`: a 0.x minor may break the API, a patch may not
+  ([#67](https://github.com/sean3z/crocket/pull/67)).
 - **Support policy.** Security fixes ship on the latest minor and the previous
   minor (0.5.x and 0.4.x today). After 1.0, a deprecated public API is removed
   only in a major. A vulnerability report, and a code of conduct report, go

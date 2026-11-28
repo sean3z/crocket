@@ -86,11 +86,10 @@ if(NOT _crocket_h2o_libs)
   message(FATAL_ERROR
     "crocket: libh2o-evloop has no link libraries, so an install would drop OpenSSL and zlib")
 endif()
-if(NOT TARGET OpenSSL::SSL OR NOT TARGET OpenSSL::Crypto OR NOT TARGET ZLIB::ZLIB OR NOT TARGET Threads::Threads)
-  message(FATAL_ERROR
-    "crocket: libh2o-evloop needs OpenSSL::SSL, OpenSSL::Crypto, ZLIB::ZLIB and Threads::Threads "
-    "so an installed consumer can resolve them with find_dependency")
-endif()
+# Those find_package calls create OpenSSL::SSL, ZLIB::ZLIB and Threads::Threads
+# inside h2o's directory, so the names are not targets here. The installed
+# interface names them anyway. crocketConfig.cmake finds the packages before
+# it loads the exported targets, which is where the imported targets exist.
 set(_crocket_h2o_install
   "$<INSTALL_INTERFACE:OpenSSL::SSL>"
   "$<INSTALL_INTERFACE:OpenSSL::Crypto>"

@@ -37,8 +37,15 @@ Also public, as documented in the README for a given release:
 - The fields of `Config` and the `CROCKET_*` environment variables in
   [Environment variables](../README.md#environment-variables).
 - The CMake options `CROCKET_CLIENT`, `CROCKET_AUTH`, `CROCKET_PG`,
-  `CROCKET_BUILD_EXAMPLES`, and `CROCKET_BUILD_TESTS`, and the target names in
-  the table above, including `crocket::crocket`.
+  `CROCKET_BUILD_EXAMPLES`, `CROCKET_BUILD_TESTS`, and `CROCKET_INSTALL`, and
+  the target names in the table above, including `crocket::crocket`.
+- `find_package(crocket CONFIG)` after `cmake --install`, when
+  `CROCKET_INSTALL` is on (the default for a top-level build).
+  `crocket::crocket` is always exported. `pg`, `client`, and `auth` are
+  optional components and are present only when that library was built.
+  C++26 and `-freflection` travel with the target. Compatibility is
+  `SameMinorVersion`. The installed h2o static library is private to the
+  package. See the README section [Install](../README.md#install).
 - `crocket::version::string`, `major`, `minor`, and `patch` in the generated
   `<crocket/version.hpp>`.
 
@@ -63,8 +70,6 @@ the static library you link.
   sentences can be edited.
 - The text of a compiler diagnostic, except where the README shows the
   diagnostic a misuse is meant to produce.
-- `find_package(crocket)`. There are no `install()` rules, so it is not a
-  supported interface.
 - Features listed as not built yet on the
   [1.0 roadmap](https://github.com/sean3z/crocket/issues/37), including
   streaming, OpenTelemetry, and rate limiting. Their absence is not a

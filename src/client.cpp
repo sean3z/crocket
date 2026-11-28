@@ -320,20 +320,27 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
   void start();
 };
 
+// finish() resumes the coroutine on a worker, and that worker drops Perform's
+// shared_ptr before this callback returns. Hold one until the callback ends,
+// so clearing in_callback still touches a live attempt.
+struct CallbackKeep {
+  std::shared_ptr<Attempt> kept;
+  explicit CallbackKeep(Attempt* raw) : kept(raw->shared_from_this()) { kept->in_callback = true; }
+  ~CallbackKeep() { kept->in_callback = false; }
+  Attempt* get() const { return kept.get(); }
+};
+
 void on_attempt_timeout(h2o_timer_t* timer) {
-  auto* attempt = reinterpret_cast<Attempt::TimerHook*>(timer)->self;
+  CallbackKeep keep(reinterpret_cast<Attempt::TimerHook*>(timer)->self);
+  auto* attempt = keep.get();
   attempt->timer_linked = false;
   if (attempt->canceled.load(std::memory_order_relaxed)) attempt->finish_timeout("request canceled");
   else attempt->finish_timeout("timeout");
 }
 
 int on_body(h2o_httpclient_t* client, const char* errstr, h2o_header_t*, size_t) {
-  auto* attempt = static_cast<Attempt*>(client->data);
-  attempt->in_callback = true;
-  struct Reset {
-    Attempt* a;
-    ~Reset() { a->in_callback = false; }
-  } reset{attempt};
+  CallbackKeep keep(static_cast<Attempt*>(client->data));
+  auto* attempt = keep.get();
   if (client->buf && *client->buf && (*client->buf)->size) {
     auto* buf = *client->buf;
     if (attempt->response.body.size() + buf->size > attempt->max_body) {
@@ -364,12 +371,8 @@ int on_body(h2o_httpclient_t* client, const char* errstr, h2o_header_t*, size_t)
 }
 
 h2o_httpclient_body_cb on_head(h2o_httpclient_t* client, const char* errstr, h2o_httpclient_on_head_t* args) {
-  auto* attempt = static_cast<Attempt*>(client->data);
-  attempt->in_callback = true;
-  struct Reset {
-    Attempt* a;
-    ~Reset() { a->in_callback = false; }
-  } reset{attempt};
+  CallbackKeep keep(static_cast<Attempt*>(client->data));
+  auto* attempt = keep.get();
   if (errstr != nullptr && errstr != h2o_httpclient_error_is_eos) {
     attempt->client = nullptr;
     const bool timed = errstr == h2o_httpclient_error_io_timeout || errstr == h2o_httpclient_error_first_byte_timeout ||
@@ -402,12 +405,8 @@ h2o_httpclient_body_cb on_head(h2o_httpclient_t* client, const char* errstr, h2o
 h2o_httpclient_head_cb on_connect(h2o_httpclient_t* client, const char* errstr, h2o_iovec_t* method, h2o_url_t* url,
                                   const h2o_header_t** headers, std::size_t* num_headers, h2o_iovec_t* body,
                                   h2o_httpclient_proceed_req_cb* proceed, h2o_httpclient_properties_t* props, h2o_url_t*) {
-  auto* attempt = static_cast<Attempt*>(client->data);
-  attempt->in_callback = true;
-  struct Reset {
-    Attempt* a;
-    ~Reset() { a->in_callback = false; }
-  } reset{attempt};
+  CallbackKeep keep(static_cast<Attempt*>(client->data));
+  auto* attempt = keep.get();
   if (errstr != nullptr) {
     attempt->client = nullptr;
     const bool timed = errstr == h2o_httpclient_error_connect_timeout || errstr == h2o_httpclient_error_io_timeout ||

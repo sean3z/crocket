@@ -528,6 +528,19 @@ int main() {
     CHECK(contains(metrics.body, "upstream=\"payments\""));
   }
 
+  section("header completion outlives the callback");
+  {
+    // A finished response resumes the caller on a worker while on_head is still
+    // on the h2o thread. Several empty replies make that overlap likely.
+    Toy toy([](const std::string&) { return http_response(204, {}); });
+    auto client = make_client(toy, {.timeout = 2s, .retry = retry::none, .breaker = breaker::none});
+    for (int i = 0; i < 8; ++i) {
+      auto got = sync_wait(client.get("/done"));
+      CHECK(got.has_value());
+      if (got) CHECK_EQ(got->status, 204);
+    }
+  }
+
   std::fprintf(stderr, "%d checks, %d failed\n", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

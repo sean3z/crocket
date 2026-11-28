@@ -130,9 +130,12 @@ jobs:
             runtime: TSAN_OPTIONS
             runtime_value: "halt_on_error=1:second_deadlock_stack=1:history_size=2"
             jobs: "2"
+          # null: GCC's ubsan null check is not a constant expression, so a
+          # constexpr route string in reflect.hpp fails to compile. Every other
+          # undefined check stays on and still aborts. Not a suppression file.
           - id: ubsan
             title: UndefinedBehaviorSanitizer
-            flags: "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"
+            flags: "-fsanitize=undefined -fno-sanitize=null -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"
             link: "-fsanitize=undefined"
             runtime: UBSAN_OPTIONS
             runtime_value: "print_stacktrace=1:halt_on_error=1"
@@ -165,7 +168,7 @@ jobs:
       - name: Install Python
         run: |
           apt-get update -q
-          apt-get install -y -q --no-install-recommends python3
+          apt-get install -y -q --no-install-recommends python3 util-linux
 
       - name: Build
         run: |
@@ -191,12 +194,16 @@ jobs:
           jobs="${{ matrix.jobs }}"
           if [[ "$jobs" == 0 ]]; then jobs=$(nproc); fi
           export ${{ matrix.runtime }}="${{ matrix.runtime_value }}"
-          ctest --test-dir build --output-on-failure --parallel "$jobs" \
+          # TSan refuses a high ASLR entropy and cannot turn it down itself
+          # inside this container. setarch -R starts the tests with ASLR off.
+          prefix=()
+          if [[ "${{ matrix.id }}" == tsan ]]; then prefix=(setarch "$(uname -m)" -R); fi
+          "${prefix[@]}" ctest --test-dir build --output-on-failure --parallel "$jobs" \
             --output-junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
             2>&1 | tee "$GITHUB_WORKSPACE/sanitizer.log"
 
       - name: Summarize findings
-        if: steps.test.outcome == 'success' || steps.test.outcome == 'failure'
+        if: ${{ steps.test.outcome == 'success' || steps.test.outcome == 'failure' }}
         run: |
           python3 .github/ctest_summary.py \
             --junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
@@ -205,7 +212,7 @@ jobs:
             --title "${{ matrix.title }}"
 
       - name: Upload the log
-        if: steps.test.outcome == 'failure'
+        if: ${{ steps.test.outcome == 'failure' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -361,7 +368,7 @@ jobs:
           cmake -S . -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_C_COMPILER="$CLANG_PREFIX/bin/clang" \
             -DCMAKE_CXX_COMPILER="$CLANG_PREFIX/bin/clang++" \
-            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++ -fconstexpr-steps=100000000" \
             -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -Wl,-rpath,$rpath" \
             -DCROCKET_PG=OFF \
             -DCROCKET_BUILD_TESTS=ON \

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Write a ctest pass rate into the GitHub step summary.
 
-Exit 0 when --report-only is set, or when the number of passes is at least
---min-passes. Otherwise exit 1. A missing JUnit file exits 1 so a build that
-never produced results is not reported as a pass.
+Exit 0 when --report-only is set. Otherwise exit 1 when a test failed or the
+JUnit file is missing, so a build that never produced results is not reported
+as a pass.
 """
 
 import argparse
@@ -64,7 +64,6 @@ def main():
     parser.add_argument("--title", required=True)
     parser.add_argument("--note", default="")
     parser.add_argument("--log")
-    parser.add_argument("--min-passes", type=int)
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--log-limit", type=int, default=120)
     args = parser.parse_args()
@@ -87,15 +86,7 @@ def main():
                 f"**{len(passed)}/{total} passed** "
                 f"({len(failed)} failed, {len(skipped)} skipped)."
             )
-            if args.min_passes is not None:
-                lines.append("")
-                lines.append(
-                    f"The job fails only when fewer than {args.min_passes} tests pass. "
-                    "The count above is the raw ctest result."
-                )
-                if len(passed) < args.min_passes:
-                    exit_code = 1
-            elif failed:
+            if failed:
                 exit_code = 1
         if args.note:
             lines.extend(["", args.note])
@@ -126,10 +117,8 @@ def main():
             handle.write(text)
 
     if failed:
-        above = args.min_passes is not None and len(passed) >= args.min_passes
-        level = "warning" if above else "error"
         for name in failed:
-            print(f"::{level} title={args.title}::{name} failed")
+            print(f"::error title={args.title}::{name} failed")
     if args.report_only:
         return 0
     return exit_code

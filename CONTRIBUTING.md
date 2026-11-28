@@ -21,9 +21,9 @@ then `g++-16`.
 
 Bloomberg's [clang-p2996](https://github.com/bloomberg/clang-p2996) is
 experimental. For Clang, the target also adds `-fexpansion-statements`,
-`-fannotation-attributes`, and `-fparameter-reflection`. Continuous integration
-does not build with it, and it is not a supported compiler. A Clang that does
-not implement P2996 cannot build crocket. See
+`-fannotation-attributes`, and `-fparameter-reflection`. CI runs that fork
+as an experimental job. GCC 16.2 remains the supported compiler. A Clang
+that does not implement P2996 cannot build crocket. See
 [docs/STABILITY.md](docs/STABILITY.md).
 
 `./dev` is the entry point for working on crocket. It needs CMake 3.29 or
@@ -73,7 +73,7 @@ token stays as published (`Cancelled` in gRPC).
 
 ## Commits and pull requests
 
-Pull requests target `main`.
+Pull requests target `main` and need a maintainer review.
 
 A commit subject is an imperative sentence, capitalized, without a trailing
 period: `Fix SIGTERM teardown on the loop that owns the sockets`. The body

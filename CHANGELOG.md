@@ -13,21 +13,17 @@ from outside the project, for example
 
 ## [Unreleased]
 
-Notes for 0.5.4. The project version is still 0.5.3, and nothing here is tagged.
-
 The release job attaches the SBOM files when a GitHub Release for the tag
 already exists, and crocket configures with clang-p2996 as an experimental
-compiler. GCC 16.2 remains the supported compiler. The placeholder entries
-are for work landing in parallel pull requests. Those changes are not in
-this tree yet.
+compiler. GCC 16.2 remains the supported compiler.
 
 ### Fixed
-- **Release job.** Publishing a draft GitHub Release creates the version tag,
-  so the job used to reach `gh release create` after that release already
-  existed, fail with "a release with the same tag name already exists", and
-  never attach the CycloneDX and SPDX files. The job now creates the release
-  only when it is missing. When the release is already there, its title and
-  notes stay as they are and the two SBOM files are uploaded with
+- **Release job.** Creating the GitHub Release creates the version tag, so
+  the job can start after that release already exists. It used to fail at
+  `gh release create` with "a release with the same tag name already exists"
+  and never attach the CycloneDX and SPDX files. The job now creates the
+  release only when it is missing. When the release is already there, its
+  title and notes stay as they are and the two SBOM files are uploaded with
   `gh release upload --clobber`. A rerun also overwrites the
   `crocket-hello-sbom` artifact instead of failing because that name is
   already present
@@ -45,23 +41,16 @@ this tree yet.
   library differs (annotation queries, `std::meta::exception`,
   `std::move_only_function`, `std::atomic<std::shared_ptr>`), the code uses
   the standard facility when the compiler has it, so a GCC 16.2 build is
-  unchanged. The fork is not a supported compiler: continuous integration
-  still runs GCC 16.2, and the test suite does not fully pass on the
-  clang-p2996 that was tried
+  unchanged. GCC 16.2 remains the supported compiler, and the test suite
+  does not fully pass on the clang-p2996 that was tried
   ([#65](https://github.com/sean3z/crocket/pull/65)).
-- **CMake package (placeholder).** `install()` rules and `find_package(crocket)`
-  are landing in a parallel pull request. Replace this sentence with that
-  change, and link the pull request, when it merges. They are not in this
-  tree, and `find_package(crocket)` does not work.
-- **CI hardening (placeholder).** Sanitizers, coverage, CodeQL, OpenSSF
-  Scorecard, and Dependabot are landing in parallel pull requests. Replace
-  this sentence with those entries, and link the pull requests, when they
-  merge. None of that is in this tree yet.
-- **h2o in the SBOM (placeholder).** Listing the pinned h2o in the hello
-  image's software bill of materials is landing in a parallel pull request.
-  Replace this sentence, and link the pull request, when it merges. The bill
-  of materials published today still does not list h2o as its own package
-  ([SECURITY.md](SECURITY.md)).
+- **Support policy.** Security fixes ship on the latest minor and the previous
+  minor (0.5.x and 0.4.x today). After 1.0, a deprecated public API is removed
+  only in a major. A vulnerability report, and a code of conduct report, go
+  through the GitHub private security advisory form. See
+  [SECURITY.md](SECURITY.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
+  [docs/STABILITY.md](docs/STABILITY.md)
+  ([#66](https://github.com/sean3z/crocket/pull/66)).
 
 ## [0.5.3] - 2026-11-27
 

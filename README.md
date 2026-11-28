@@ -2206,8 +2206,7 @@ release is in [CHANGELOG.md](CHANGELOG.md) and on
 [GitHub Releases](https://github.com/sean3z/crocket/releases). 1.0 is not released.
 There is no compatibility shim: for each minor you cross, read that version's
 Changed section and rebuild. Pin a tag or a commit for a vendored copy. `main` moves.
-A draft of the API stability and support policy is [docs/STABILITY.md](docs/STABILITY.md).
-It is not in force.
+The API stability and support policy is [docs/STABILITY.md](docs/STABILITY.md).
 
 | Channel | Git ref | Docker tags (`ghcr.io/sean3z/crocket-hello`) | For |
 |---|---|---|---|

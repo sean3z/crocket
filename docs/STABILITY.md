@@ -1,14 +1,9 @@
 # API stability and support
 
-**DRAFT for review.** This page is not in force. crocket 1.0 is not released,
-and the [public API freeze](https://github.com/sean3z/crocket/issues/37) is
-still an open gate. Until that ships, the rules that apply are the 0.x rules
-in the [README](../README.md#versions-and-channels) and in
-[CHANGELOG.md](../CHANGELOG.md). The "Proposed for 1.0" section below is the
-proposal for that gate. It is not a promise that 1.0 has shipped, or that a
-0.x release will follow it.
-
-Nothing else here adds a guarantee the repository does not already keep.
+crocket 1.0 is not released. A release before 1.0 follows the 0.x rules on
+this page. The rules under "From 1.0" apply once 1.0 is released. This is
+the public API freeze described in the
+[roadmap](https://github.com/sean3z/crocket/issues/37).
 
 ## Public API
 
@@ -68,16 +63,14 @@ the static library you link.
   sentences can be edited.
 - The text of a compiler diagnostic, except where the README shows the
   diagnostic a misuse is meant to produce.
-- `find_package(crocket)`. There are no `install()` rules. The README says so.
-  If a later release adds them, the package contract has to be written down
-  here before it is part of this policy.
+- `find_package(crocket)`. There are no `install()` rules, so it is not a
+  supported interface.
 - Features listed as not built yet on the
   [1.0 roadmap](https://github.com/sean3z/crocket/issues/37), including
   streaming, OpenTelemetry, and rate limiting. Their absence is not a
   compatibility break.
 - Redaction of an arbitrary application string. What is redacted is the
-  behavior [SECURITY.md](../SECURITY.md) and the README describe today. The
-  roadmap's scoped redaction contract is still an open gate.
+  behavior [SECURITY.md](../SECURITY.md) and the README describe.
 
 ## Versioning before 1.0
 
@@ -85,29 +78,23 @@ crocket uses [Semantic Versioning](https://semver.org/). While the version is
 0.x, a minor bump may break the public API. A patch release is fixes and
 additions only. There is no compatibility shim: read that version's Changed
 section and rebuild. `0.2.0` removed `LaunchOptions` in the minor that
-introduced `Config`. There was no deprecation release in between, and this
-draft does not add one for 0.x.
+introduced `Config`. There was no deprecation release in between. 0.x has
+no deprecation window.
 
 `main` moves and is not a release. An `X.Y.Z-rc.N` tag is a pre-release, not
 a stable release. Pin a tag or a commit.
 
-## Proposed for 1.0
+## From 1.0
 
-This is the proposal for the public API freeze on the roadmap. It applies
-only if that gate is accepted and 1.0 is released. It does not apply to 0.x.
+These rules apply once 1.0 is released. They do not apply to 0.x.
 
 - Semantic versioning applies to the public API above. A breaking change
   bumps the major version. A compatible addition bumps the minor. A fix that
   does not break that API bumps the patch.
 - A public name is deprecated in the changelog, and kept, for at least one
-  minor release before the major release that removes it. A patch release
-  does not remove public API. A `[[deprecated]]` attribute may be added on
-  the declaration. The tree has no deprecation macro; the changelog entry is
-  the notice.
-- Removing a public name in a minor release is not part of this proposal.
-  That would break the semantic versioning rule above. The roadmap asks for
-  both semantic versioning and at least one minor release of notice. This
-  draft reads those together as: notice in a minor, removal in a later major.
+  minor release. Deprecated APIs are removed only in a major. A patch
+  release does not remove public API. The notice is the changelog entry. A
+  `[[deprecated]]` attribute may be added on the declaration.
 
 ## Compilers
 
@@ -116,11 +103,12 @@ Supported: GCC 16.2 or later, C++26, with `-std=c++26 -freflection`. The
 `g++-16` snapshot (`16-20260322`) is not supported. Its reflection bugs break
 a translation unit that mounts routes.
 
-Experimental, and not supported: Bloomberg's clang-p2996. CMake accepts that
-fork and adds `-freflection`, `-fexpansion-statements`,
-`-fannotation-attributes`, and `-fparameter-reflection`. Continuous integration
-does not build with it. The test suite does not fully pass on the fork that
-was tried. A Clang without P2996 cannot compile crocket.
+Experimental: Bloomberg's clang-p2996. CMake accepts that fork and adds
+`-freflection`, `-fexpansion-statements`, `-fannotation-attributes`, and
+`-fparameter-reflection`. CI runs it as an experimental job
+([#68](https://github.com/sean3z/crocket/pull/68)). GCC 16.2 remains the
+supported compiler. The test suite does not fully pass on that fork. A
+Clang without P2996 cannot compile crocket.
 
 ## Platforms
 
@@ -132,17 +120,17 @@ A program may build elsewhere. This policy does not say it will.
 
 ## Security fixes
 
-Security fixes ship on the latest stable release only: the current `X.Y.Z`
-tag on the stable channel. That tag is supported until the next stable tag
-is published. Older tags are not maintained, including an earlier patch on
-the same minor. `main` and `X.Y.Z-rc.N` tags are not supported releases.
+Security fixes ship on the latest minor and the previous minor. Today that
+is 0.5.x and 0.4.x. A fix on a line ships as a new patch of that minor.
+When a newer minor is released, the older of those two lines stops
+receiving fixes. `main` and `X.Y.Z-rc.N` tags are not supported releases.
+Minors older than the previous one are not maintained.
 
-There is no second supported line, and no period after a tag stops being the
-latest stable release during which it still receives fixes. This is the same
-rule as [SECURITY.md](../SECURITY.md). How to report a vulnerability, what is
-in scope, and the response targets (acknowledge within 3 business days, a
-confirmation within 10, a fix or mitigation within 90 of confirmation) are
-in that file.
+This is the same rule as [SECURITY.md](../SECURITY.md). How to report a
+vulnerability, what is in scope, and the response targets (acknowledge
+within 3 business days, a confirmation within 10, a fix or mitigation
+within 90 of confirmation) are in that file.
 
-This repository does not publish a separate security email address. The
-advisory form is the way to report.
+Reports go through the
+[GitHub private security advisory form](https://github.com/sean3z/crocket/security/advisories/new)
+only. This repository does not publish a security email address.

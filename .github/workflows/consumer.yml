@@ -1,0 +1,102 @@
+name: Installed consumer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  installed-consumer:
+    runs-on: ubuntu-latest
+    # Same image as ci.yml: Ubuntu 26.04, GCC 16.2, libpqxx, h2o's build dependencies.
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 45
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/ccache
+          key: ccache-consumer-${{ github.sha }}
+          restore-keys: ccache-consumer-
+
+      - name: Build and install crocket
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCROCKET_BUILD_EXAMPLES=OFF -DCROCKET_BUILD_TESTS=OFF
+          cmake --build build
+          cmake --install build --prefix "$PWD/prefix"
+          # GNUInstallDirs on Debian may use lib/<multiarch> rather than lib.
+          test -n "$(find "$PWD/prefix" -name libh2o-evloop.a -print -quit)"
+          test -n "$(find "$PWD/prefix" -name crocketConfig.cmake -print -quit)"
+          test -n "$(find "$PWD/prefix" -name crocketConfigVersion.cmake -print -quit)"
+          test -f "$PWD/prefix/include/crocket/crocket.hpp"
+          test -f "$PWD/prefix/include/crocket/version.hpp"
+          test -n "$(find "$PWD/prefix" -name crocketPgTargets.cmake -print -quit)"
+          test -n "$(find "$PWD/prefix" -name crocketClientTargets.cmake -print -quit)"
+          test -n "$(find "$PWD/prefix" -name crocketAuthTargets.cmake -print -quit)"
+          test ! -e "$PWD/prefix/bin/h2o"
+          if find "$PWD/prefix" \( -name 'h2o.h' -o -name 'h2o-httpclient' \) | grep -q .; then
+            echo "h2o headers or the h2o client binary were installed into the prefix"
+            find "$PWD/prefix" \( -name 'h2o.h' -o -name 'h2o-httpclient' \)
+            exit 1
+          fi
+
+      - name: Configure, build, and run a find_package consumer
+        run: |
+          cmake -S tests/consumer -B consumer -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_PREFIX_PATH="$PWD/prefix" \
+            -DCROCKET_REQUIRE_PG=ON -DCROCKET_REQUIRE_EXTRAS=ON
+          cmake --build consumer
+          grep -q -- '++26' consumer/compile_commands.json
+          grep -q -- '-freflection' consumer/compile_commands.json
+          ./consumer/consumer
+          ./consumer/consumer_pg
+
+      - name: The pg component is absent when crocket was built without it
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCROCKET_BUILD_EXAMPLES=OFF -DCROCKET_BUILD_TESTS=OFF \
+            -DCROCKET_PG=OFF
+          cmake --build build
+          cmake --install build --prefix "$PWD/prefix-nopg"
+          log=$(mktemp)
+          if cmake -S tests/consumer -B consumer-nopg -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+              -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+              -DCMAKE_PREFIX_PATH="$PWD/prefix-nopg" \
+              -DCROCKET_REQUIRE_PG=ON >"$log" 2>&1
+          then
+            echo "find_package(crocket COMPONENTS pg) succeeded, but this install has no pg"
+            cat "$log"
+            exit 1
+          fi
+          if ! grep -q "without these components: pg" "$log"; then
+            echo "the consumer failed for an unexpected reason"
+            cat "$log"
+            exit 1
+          fi

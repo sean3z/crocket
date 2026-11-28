@@ -13,6 +13,16 @@ from outside the project, for example
 
 ## [Unreleased]
 
+### Added
+- **CMake package.** `cmake --install` exports `crocket::crocket` for
+  `find_package(crocket CONFIG REQUIRED)`. C++26, `-freflection`, and the
+  clang-p2996 flags (`-fexpansion-statements`, `-fannotation-attributes`,
+  `-fparameter-reflection`) travel with the target. `pg`, `client`, and `auth`
+  are optional components and resolve only when that library was built. The
+  pinned h2o static library is installed inside the package; OpenSSL, zlib, and
+  Threads are found for the consumer. Version compatibility is
+  `SameMinorVersion`: a 0.x minor may break the API, a patch may not.
+
 ## [0.5.3] - 2026-11-27
 
 SIGTERM tears a drained loop down on the thread that owns its sockets, an

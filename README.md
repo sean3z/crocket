@@ -2266,9 +2266,7 @@ commit at configure time, or `-DCROCKET_GIT_COMMIT=...`) and `compiler`.
 For a vendored copy or a git submodule, use
 `FetchContent_Declare(crocket SOURCE_DIR path/to/crocket)` instead.
 
-Linking `crocket::crocket` adds C++26 and the reflection flags to your target:
-`-freflection` on GCC, and `-freflection -fexpansion-statements
--fannotation-attributes -fparameter-reflection` on clang-p2996. crocket's
+Linking `crocket::crocket` adds C++26 and `-freflection` to your target. crocket's
 own examples and tests are not built, and h2o stays private: it is not in your
 headers or your CMake cache. An installed tree is used with
 `find_package(crocket CONFIG)`; see [Install](#install).
@@ -2288,8 +2286,8 @@ You need:
 ## Building
 
 The toolchain used for development is GCC 16.2, CMake 4.2 and Ninja on Ubuntu 26.04.
-`-std=c++26 -freflection` is a `PUBLIC` compile option of the `crocket` target, and
-clang-p2996 gets its extra reflection flags the same way. You also need OpenSSL and
+`-std=c++26 -freflection` is a `PUBLIC` compile option of the `crocket` target.
+You also need OpenSSL and
 zlib development headers and `perl` for h2o (`./dev setup` installs them).
 
 GCC 16.2 or later is required. Ubuntu 26.04's `g++-16` package is a pre-release

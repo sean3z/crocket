@@ -125,17 +125,11 @@ target_include_directories(crocket PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-# Users of crocket need C++26 and reflection too, so both are PUBLIC.
+# Users of crocket need C++26 and GCC's -freflection too, so both are PUBLIC.
 # The installed target carries the same properties: a consumer does not add
-# them by hand. GCC gets -freflection. clang-p2996 also gets
-# -fexpansion-statements, -fannotation-attributes and -fparameter-reflection.
+# them by hand.
 target_compile_features(crocket PUBLIC cxx_std_26)
-target_compile_options(crocket PUBLIC
-  $<$<CXX_COMPILER_ID:GNU>:-freflection>
-  $<$<CXX_COMPILER_ID:Clang>:-freflection>
-  $<$<CXX_COMPILER_ID:Clang>:-fexpansion-statements>
-  $<$<CXX_COMPILER_ID:Clang>:-fannotation-attributes>
-  $<$<CXX_COMPILER_ID:Clang>:-fparameter-reflection>)
+target_compile_options(crocket PUBLIC $<$<CXX_COMPILER_ID:GNU>:-freflection>)
 target_compile_options(crocket PRIVATE -Wall -Wextra)
 # h2o is PRIVATE: application code never sees h2o headers. Only the engine
 # includes them.

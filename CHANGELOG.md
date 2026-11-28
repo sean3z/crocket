@@ -15,9 +15,8 @@ from outside the project, for example
 
 ### Added
 - **CMake package.** `cmake --install` exports `crocket::crocket` for
-  `find_package(crocket CONFIG REQUIRED)`. C++26, `-freflection`, and the
-  clang-p2996 flags (`-fexpansion-statements`, `-fannotation-attributes`,
-  `-fparameter-reflection`) travel with the target. `pg`, `client`, and `auth`
+  `find_package(crocket CONFIG REQUIRED)`. C++26 and `-freflection` travel with
+  the target. `pg`, `client`, and `auth`
   are optional components and resolve only when that library was built. The
   pinned h2o static library is installed inside the package; OpenSSL, zlib, and
   Threads are found for the consumer. Version compatibility is

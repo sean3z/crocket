@@ -52,12 +52,14 @@ if(NOT "cxx_std_26" IN_LIST _crocket_features)
     "crocket::crocket INTERFACE_COMPILE_FEATURES is '${_crocket_features}', expected cxx_std_26")
 endif()
 get_target_property(_crocket_options crocket::crocket INTERFACE_COMPILE_OPTIONS)
-foreach(_flag freflection fexpansion-statements fannotation-attributes fparameter-reflection)
-  if(NOT _crocket_options MATCHES "${_flag}")
-    message(FATAL_ERROR
-      "crocket::crocket does not publish -${_flag} (INTERFACE_COMPILE_OPTIONS: ${_crocket_options})")
-  endif()
-endforeach()
+if(NOT _crocket_options MATCHES "freflection")
+  message(FATAL_ERROR
+    "crocket::crocket does not publish -freflection (INTERFACE_COMPILE_OPTIONS: ${_crocket_options})")
+endif()
+if(_crocket_options MATCHES "fexpansion-statements|fannotation-attributes|fparameter-reflection")
+  message(FATAL_ERROR
+    "crocket::crocket publishes clang reflection flags (INTERFACE_COMPILE_OPTIONS: ${_crocket_options})")
+endif()
 
 add_executable(consumer main.cpp)
 target_link_libraries(consumer PRIVATE crocket::crocket)

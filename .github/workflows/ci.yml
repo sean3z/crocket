@@ -34,17 +34,25 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      CCACHE_DIR: /github/home/.cache/ccache
+      CCACHE_DIR: /github/home/.cache/ccache-check
       CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: h2o SBOM component matches the pin
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^set(CROCKET_H2O_COMMIT \([0-9a-f]\{40\}\).*/\1/p' cmake/h2o.cmake)
+          test -n "$pin"
+          grep -q "\"version\": \"$pin\"" .github/h2o.cdx.json
+          grep -q "pkg:github/h2o/h2o@$pin" .github/h2o.cdx.json
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: /github/home/.cache/ccache
-          key: ccache-${{ github.sha }}
-          restore-keys: ccache-
+          path: /github/home/.cache/ccache-check
+          key: ccache-check-${{ github.sha }}
+          restore-keys: ccache-check-
 
       - name: Release build and all tests
         run: ./dev check
@@ -78,7 +86,7 @@ jobs:
       PQXX_VERSION: 8.0.2
       CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build libpqxx ${{ env.PQXX_VERSION }}
         run: |
@@ -99,3 +107,308 @@ jobs:
           grep -q 'libpqxx_DIR:PATH=/opt/pqxx8' build-pqxx8/CMakeCache.txt  # not the image's 7.10
           cmake --build build-pqxx8 --target crocket_db_test crocket_heroes
           LD_LIBRARY_PATH="$(dirname "$(/opt/gcc-16.2/bin/g++-16.2 -print-file-name=libstdc++.so)")" ./build-pqxx8/tests/crocket_db_test
+
+  # ThreadSanitizer and UndefinedBehaviorSanitizer, GCC 16.2, full ctest.
+  # Findings fail the job. There is no suppression file.
+  sanitize:
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 120
+    permissions:
+      actions: write
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: tsan
+            title: ThreadSanitizer
+            flags: "-fsanitize=thread -fno-omit-frame-pointer -g"
+            link: "-fsanitize=thread"
+            runtime: TSAN_OPTIONS
+            runtime_value: "halt_on_error=1:second_deadlock_stack=1:history_size=2"
+            jobs: "2"
+          - id: ubsan
+            title: UndefinedBehaviorSanitizer
+            flags: "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"
+            link: "-fsanitize=undefined"
+            runtime: UBSAN_OPTIONS
+            runtime_value: "print_stacktrace=1:halt_on_error=1"
+            jobs: "0"
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache-${{ matrix.id }}
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /github/home/.cache/ccache-${{ matrix.id }}
+          key: ccache-${{ matrix.id }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.id }}-
+
+      - name: Install Python
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_C_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.link }}" \
+            -DCROCKET_BUILD_TESTS=ON -DCROCKET_BUILD_EXAMPLES=ON
+          cmake --build build
+          # Per-test TIMEOUT properties assume an uninstrumented binary.
+          find build -name CTestTestfile.cmake -exec \
+            sed -i -E 's/TIMEOUT "[0-9]+"/TIMEOUT "1200"/g' {} +
+
+      - name: Test
+        id: test
+        run: |
+          set -euo pipefail
+          jobs="${{ matrix.jobs }}"
+          if [[ "$jobs" == 0 ]]; then jobs=$(nproc); fi
+          export ${{ matrix.runtime }}="${{ matrix.runtime_value }}"
+          ctest --test-dir build --output-on-failure --parallel "$jobs" \
+            --output-junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
+            2>&1 | tee "$GITHUB_WORKSPACE/sanitizer.log"
+
+      - name: Summarize findings
+        if: steps.test.outcome == 'success' || steps.test.outcome == 'failure'
+        run: |
+          python3 .github/ctest_summary.py \
+            --junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
+            --log "$GITHUB_WORKSPACE/sanitizer.log" \
+            --report-only \
+            --title "${{ matrix.title }}"
+
+      - name: Upload the log
+        if: steps.test.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            sanitizer.log
+            sanitizer-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache-coverage
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /github/home/.cache/ccache-coverage
+          key: ccache-coverage-${{ github.sha }}
+          restore-keys: ccache-coverage-
+
+      - name: Install gcovr
+        run: |
+          set -euo pipefail
+          apt-get update -q
+          if ! apt-get install -y -q --no-install-recommends python3 gcovr; then
+            apt-get install -y -q --no-install-recommends python3 python3-pip python3-venv
+            python3 -m venv /opt/gcovr
+            /opt/gcovr/bin/pip install gcovr
+            ln -sfn /opt/gcovr/bin/gcovr /usr/local/bin/gcovr
+          fi
+
+      - name: Build and test with gcov
+        run: |
+          set -euo pipefail
+          flags="--coverage -fprofile-abs-path -O0 -g"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_C_FLAGS="$flags" \
+            -DCMAKE_CXX_FLAGS="$flags" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage" \
+            -DCROCKET_BUILD_TESTS=ON -DCROCKET_BUILD_EXAMPLES=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+      - name: Coverage report
+        run: |
+          set -euo pipefail
+          gcov=
+          for candidate in /opt/gcc-16.2/bin/gcov-16.2 /opt/gcc-16.2/bin/gcov; do
+            if [[ -x $candidate ]]; then gcov=$candidate; break; fi
+          done
+          if [[ -z $gcov ]]; then
+            echo "::error::gcov not found under /opt/gcc-16.2/bin"
+            ls /opt/gcc-16.2/bin
+            exit 1
+          fi
+          mkdir -p coverage
+          gcovr --root "$GITHUB_WORKSPACE" --object-directory build \
+            --gcov-executable "$gcov" \
+            --filter 'src/' --filter 'include/crocket/' \
+            --txt coverage/summary.txt \
+            --html-details coverage/index.html \
+            --lcov coverage/coverage.lcov \
+            --print-summary | tee coverage/short.txt
+          lines=$(sed -n 's/^lines: .* out of \([0-9]*\).*/\1/p' coverage/short.txt)
+          if [[ -z $lines || $lines == 0 ]]; then
+            echo "::error::gcovr counted no lines in src/ and include/crocket"
+            exit 1
+          fi
+          {
+            echo "### Coverage"
+            echo
+            echo "Line, branch, and function coverage of \`src/\` and \`include/crocket/\`. Tests and the pinned h2o sources are not in the percentage."
+            echo
+            echo '```'
+            grep -E '^(lines|branches|functions):' coverage/short.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  # clang-p2996 (Bloomberg, 562409c) plus its libc++. The fork does not pass
+  # the whole suite. The pass rate below is the raw ctest count; the job fails
+  # only when fewer than 31 tests pass, which is the floor measured for this
+  # commit. A build failure still fails the job. crocket::pg stays off: the
+  # image's libpqxx is libstdc++ and is not linked into a libc++ binary.
+  clang:
+    name: clang-p2996
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: write
+      contents: read
+    env:
+      CLANG_PREFIX: ${{ github.workspace }}/opt/clang-p2996
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential ca-certificates cmake curl git lld ninja-build \
+            openssl pkg-config python3 xz-utils zlib1g-dev libssl-dev
+
+      - name: Restore clang-p2996
+        id: clang-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CLANG_PREFIX }}
+          key: clang-p2996-${{ hashFiles('.github/clang-p2996.sh') }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build clang-p2996
+        id: clang-build
+        run: bash .github/clang-p2996.sh
+
+      - name: Save clang-p2996
+        if: steps.clang-cache.outputs.cache-hit != 'true' && steps.clang-build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CLANG_PREFIX }}
+          key: clang-p2996-${{ hashFiles('.github/clang-p2996.sh') }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build crocket
+        run: |
+          set -euo pipefail
+          rpath=$(cat "$CLANG_PREFIX/.crocket-libcxx-rpath")
+          cmake -S . -B build-clang -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER="$CLANG_PREFIX/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$CLANG_PREFIX/bin/clang++" \
+            -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+            -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -Wl,-rpath,$rpath" \
+            -DCROCKET_PG=OFF \
+            -DCROCKET_BUILD_TESTS=ON \
+            -DCROCKET_BUILD_EXAMPLES=ON
+          cmake --build build-clang
+
+      - name: Test
+        id: test
+        run: |
+          set +e
+          ctest --test-dir build-clang --output-on-failure --parallel "$(nproc)" \
+            --output-junit "$GITHUB_WORKSPACE/clang-junit.xml"
+          echo "ctest exit $?"
+          set -e
+
+      - name: Publish pass rate
+        if: steps.test.outcome == 'success'
+        run: |
+          version=$("$CLANG_PREFIX/bin/clang++" --version | head -1)
+          python3 .github/ctest_summary.py \
+            --junit "$GITHUB_WORKSPACE/clang-junit.xml" \
+            --min-passes 31 \
+            --title "clang-p2996" \
+            --note "$version. Flags: -std=c++26 -freflection -fexpansion-statements -fannotation-attributes -fparameter-reflection -stdlib=libc++. crocket::pg is off. The count is the raw ctest result; the job fails only below 31 passes."
+
+      - name: Upload ctest results
+        if: steps.test.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clang-p2996-ctest
+          path: clang-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true

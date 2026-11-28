@@ -92,10 +92,13 @@ pushed.
 The same job scans that digest with [Syft](https://github.com/anchore/syft) and
 attests a CycloneDX JSON document and an SPDX JSON document to it. The scan is
 the hello image's packages (the Ubuntu base and libraries such as OpenSSL), not
-the headers an application compiles itself. h2o is compiled into crocket and
-pinned in `cmake/h2o.cmake`; it is not its own package in the image. The file
-list of every Debian package is left out so the document stays a package bill
-of materials.
+the headers an application compiles itself. h2o is compiled into crocket, so it
+is not a Debian package. [`.github/syft.yaml`](.github/syft.yaml) turns on
+Syft's SBOM cataloger, which reads
+[`.github/h2o.cdx.json`](.github/h2o.cdx.json) from the source tree the image
+copies to `/src`. That component's version is the commit pinned in
+`cmake/h2o.cmake`. The file list of every Debian package is left out so the
+document stays a package bill of materials.
 
 On a `X.Y.Z` or `X.Y.Z-rc.N` tag, those two files are also attached to the
 GitHub Release, named `crocket-hello-<tag>.cdx.json` and

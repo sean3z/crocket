@@ -1,0 +1,76 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: CodeQL C/C++
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+      packages: read
+    # Same GCC 16.2 image as CI. CodeQL's autobuild does not know that
+    # toolchain, or that reflection is gated on -freflection.
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Configure before CodeQL traces compilers. The probe in CMakeLists.txt
+      # compiles ^^int. The CodeQL C/C++ extractor parses C through C23 and
+      # C++ through C++23 (C++23 in beta) and GNU extensions up to GCC 16. It
+      # does not parse C++26 reflection (^^, std::meta, [[= annotations).
+      # The probe result is cached, so the traced build below does not
+      # compile it again.
+      - name: Configure with GCC 16.2
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-codeql -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCROCKET_BUILD_TESTS=OFF \
+            -DCROCKET_BUILD_EXAMPLES=OFF \
+            -DCROCKET_PG=OFF
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: c-cpp
+          build-mode: manual
+
+      # libh2o-evloop is C (h2o's sources and the vendored picotls/quicly it
+      # links). crocket's C++ translation units are not built here, so they
+      # are not in the database. A green analysis is not a result for them.
+      - name: Build the pinned h2o library
+        run: |
+          set -euo pipefail
+          cmake --build build-codeql --target libh2o-evloop
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:c-cpp
+
+      - name: Record what was analyzed
+        if: always()
+        run: |
+          {
+            echo "### CodeQL scope"
+            echo
+            echo "The CodeQL C/C++ extractor does not parse C++26 reflection (\`^^\`, \`std::meta\`, \`[[=\` annotations). Supported C++ stops at C++23, which is still in beta, plus GNU extensions up to GCC 16."
+            echo
+            echo "This job builds only the pinned h2o C library \`libh2o-evloop\` with GCC 16.2, the toolchain CI uses, and analyzes that. crocket's C++ sources are not in the database."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -9,7 +9,12 @@ code never sees h2o types.
 
 h2o is built from its own CMake as the static library `libh2o-evloop` (h2o's own event
 loop, no libuv). `cmake/h2o.cmake` pins it and switches off everything crocket does not
-use: mruby, brotli, zstd, io_uring, dtrace and the shared library.
+use: mruby, brotli, zstd, io_uring, dtrace and the shared library. picotls and quicly
+are compiled into that one archive. An installed crocket package ships the archive
+next to `crocket` (`crocket::h2o-evloop`, private, not a component) and does not
+install h2o headers. There is no `find_package(h2o)`: the pin and the compile flags
+are crocket's. OpenSSL, zlib, and Threads, which the archive links, are found when
+a consumer loads the package.
 
 ## Updating h2o
 

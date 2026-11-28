@@ -52,9 +52,16 @@ block(SCOPE_FOR VARIABLES)
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL
     SYSTEM)
+  # h2o installs a standalone server, headers, man pages and pkg-config files.
+  # None of that belongs in a crocket prefix. The variable is scoped to this
+  # block, so crocket's own install() rules still run. The parent install
+  # script still includes h2o's cmake_install.cmake, so a stub is written below.
+  set(CMAKE_SKIP_INSTALL_RULES TRUE)
   FetchContent_MakeAvailable(h2o)
 endblock()
 FetchContent_GetProperties(h2o)
+file(WRITE "${h2o_BINARY_DIR}/cmake_install.cmake"
+  "# crocket installs libh2o-evloop itself. h2o's install rules are not used.\n")
 
 # h2o declares its include directories per directory, not on libh2o-evloop, and
 # compiles the library with H2O_USE_LIBUV=0. Code that includes h2o.h needs the
@@ -64,3 +71,44 @@ set(CROCKET_H2O_INCLUDE_DIRS
   ${h2o_SOURCE_DIR}/deps/picotls/include
   ${h2o_SOURCE_DIR}/deps/quicly/include)
 set(CROCKET_H2O_DEFINITIONS H2O_USE_LIBUV=0 H2O_MAX_HEADERS=128)
+
+# picotls and quicly are compiled into libh2o-evloop. There is no upstream
+# CMake package for this pin and these flags, so an installed crocket does not
+# find_package(h2o): it ships this static library and links it privately.
+# h2o records OpenSSL and zlib as absolute paths from the configure machine.
+# This build keeps that link line. The installed package names imported targets
+# instead, and crocketConfig.cmake finds OpenSSL, zlib and Threads.
+get_target_property(_crocket_h2o_libs libh2o-evloop INTERFACE_LINK_LIBRARIES)
+if(NOT _crocket_h2o_libs)
+  get_target_property(_crocket_h2o_libs libh2o-evloop LINK_LIBRARIES)
+endif()
+if(NOT _crocket_h2o_libs)
+  message(FATAL_ERROR
+    "crocket: libh2o-evloop has no link libraries, so an install would drop OpenSSL and zlib")
+endif()
+# Those find_package calls create OpenSSL::SSL, ZLIB::ZLIB and Threads::Threads
+# inside h2o's directory, so the names are not targets here. The installed
+# interface names them anyway. crocketConfig.cmake finds the packages before
+# it loads the exported targets, which is where the imported targets exist.
+set(_crocket_h2o_install
+  "$<INSTALL_INTERFACE:OpenSSL::SSL>"
+  "$<INSTALL_INTERFACE:OpenSSL::Crypto>"
+  "$<INSTALL_INTERFACE:ZLIB::ZLIB>"
+  "$<INSTALL_INTERFACE:Threads::Threads>"
+  "$<INSTALL_INTERFACE:m>")
+if(CMAKE_DL_LIBS)
+  list(APPEND _crocket_h2o_install "$<INSTALL_INTERFACE:${CMAKE_DL_LIBS}>")
+endif()
+set_property(TARGET libh2o-evloop PROPERTY INTERFACE_LINK_LIBRARIES
+  "$<BUILD_INTERFACE:${_crocket_h2o_libs}>"
+  ${_crocket_h2o_install})
+# OpenSSL's include directory is how h2o.h finds its headers. Consumers never
+# include h2o.h, so the installed target does not publish it.
+get_target_property(_crocket_h2o_inc libh2o-evloop INTERFACE_INCLUDE_DIRECTORIES)
+if(_crocket_h2o_inc)
+  set_property(TARGET libh2o-evloop PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+    "$<BUILD_INTERFACE:${_crocket_h2o_inc}>")
+endif()
+# Exported as crocket::h2o-evloop. Not a public component: only the link
+# interface of the static library needs it.
+set_target_properties(libh2o-evloop PROPERTIES EXPORT_NAME h2o-evloop)

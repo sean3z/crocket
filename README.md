@@ -34,7 +34,7 @@ Most C++ web frameworks bind routes with runtime registration (`app.get("/x", la
 - **The API describes itself.** The same signatures and structs produce an [OpenAPI document](#openapi) and a `.proto`, which can't drift from the code because they are read from it.
 - **Handlers stay testable.** Because they are plain functions, you can call them directly in unit tests, step into them in a debugger, and navigate to them in an IDE.
 
-The trade-off is toolchain reach and build time. You need a compiler with C++26 reflection (developed on GCC 16), and heavily annotated translation units compile more slowly than hand-registered routes.
+The trade-off is toolchain reach and build time. You need GCC 16.2 or later, and heavily annotated translation units compile more slowly than hand-registered routes.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for crocket's goals, non-goals and principles, and
 [docs/ENGINE.md](docs/ENGINE.md) for how the wire engine works.
@@ -116,6 +116,46 @@ target_link_libraries(my_app PRIVATE crocket::crocket)
 `0.5.3` is the current stable release. To update, change `GIT_TAG` to a newer release
 from [CHANGELOG.md](CHANGELOG.md). For the bleeding edge, opt in to `GIT_TAG main`
 (the latest channel); for reproducible builds off `main`, pin a full commit SHA.
+
+### Install
+
+Install crocket, then point another build at the prefix. The consumer does not
+set a C++ standard or the reflection flags, and it does not fetch h2o:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-16.2
+cmake --build build
+cmake --install build --prefix /opt/crocket
+```
+
+```cmake
+cmake_minimum_required(VERSION 3.28)
+project(hello_app CXX)
+
+find_package(crocket CONFIG REQUIRED)  # -DCMAKE_PREFIX_PATH=/opt/crocket
+
+add_executable(hello_app main.cpp)
+target_link_libraries(hello_app PRIVATE crocket::crocket)
+```
+
+`find_package(crocket 0.5 CONFIG)` accepts any 0.5.x and rejects 0.6. While
+crocket is 0.x, a minor bump may break the API and a patch release may not.
+The package file uses CMake's `SameMinorVersion` for that rule.
+
+`pg`, `client`, and `auth` are optional components. A component resolves only
+when that library was built:
+
+```cmake
+find_package(crocket CONFIG REQUIRED COMPONENTS pg)
+target_link_libraries(my_app PRIVATE crocket::pg)  # needs libpqxx
+```
+
+h2o is not a separate package. The prefix contains the pinned `libh2o-evloop`
+static library (picotls and quicly are already inside it), linked privately
+from `crocket::crocket`. h2o headers are not installed. Loading the package
+finds OpenSSL, zlib, and Threads for that link. `CROCKET_INSTALL` is ON when
+crocket is the top-level project and OFF when it is added with FetchContent,
+so installing an application does not also install this package.
 
 ### Quick start: hello world in your own project
 
@@ -2226,28 +2266,30 @@ commit at configure time, or `-DCROCKET_GIT_COMMIT=...`) and `compiler`.
 For a vendored copy or a git submodule, use
 `FetchContent_Declare(crocket SOURCE_DIR path/to/crocket)` instead.
 
-Linking `crocket::crocket` adds `-std=c++26 -freflection` to your target. crocket's
+Linking `crocket::crocket` adds C++26 and `-freflection` to your target. crocket's
 own examples and tests are not built, and h2o stays private: it is not in your
-headers or your CMake cache.
+headers or your CMake cache. An installed tree is used with
+`find_package(crocket CONFIG)`; see [Install](#install).
 
 You need:
 
 - **GCC 16.2 or later.** Ubuntu 26.04's `g++-16` package is too old (see
-  [Building](#building)). Clang is not tested yet.
+  [Building](#building)). crocket is GCC 16.2+ only until mainline Clang ships
+  P2996 reflection, at which point it should work without shims.
 - **CMake 3.28 or later**, and Ninja or Make.
 - **OpenSSL and zlib development headers** (`libssl-dev`, `zlib1g-dev`), and `perl`,
   which h2o's build runs to generate a header.
 - **Network access on the first configure**, to fetch h2o (a 7 MB tarball) from GitHub.
   Set `FETCHCONTENT_SOURCE_DIR_H2O` to a local checkout to build offline.
 
-There are no `install()` rules yet, so `find_package(crocket)` does not work.
+`cmake --install` installs the CMake package described under [Install](#install).
 
 ## Building
 
-The toolchain used for development is GCC 16.2 (`-std=c++26 -freflection`, added
-automatically as a `PUBLIC` compile option of the `crocket` target), CMake 4.2 and
-Ninja on Ubuntu 26.04. You also need OpenSSL and zlib development headers and `perl`
-for h2o (`./dev setup` installs them).
+The toolchain used for development is GCC 16.2, CMake 4.2 and Ninja on Ubuntu 26.04.
+`-std=c++26 -freflection` is a `PUBLIC` compile option of the `crocket` target.
+You also need OpenSSL and
+zlib development headers and `perl` for h2o (`./dev setup` installs them).
 
 GCC 16.2 or later is required. Ubuntu 26.04's `g++-16` package is a pre-release
 snapshot (`16-20260322`) whose reflection bugs break any translation unit that mounts
@@ -2267,6 +2309,7 @@ Options:
 - `CROCKET_CLIENT` is `AUTO` (build the outbound HTTP client when OpenSSL 3 is present), `ON`, or `OFF`.
 - `CROCKET_AUTH` is `AUTO`, `ON`, or `OFF` for JWT. `ON` fails without OpenSSL 3 or without the client. Left on `AUTO`, auth is off when the client is off.
 - `CROCKET_PG` is `AUTO`, `ON`, or `OFF` for `crocket::pg`. `ON` fails when libpqxx is missing. 7.10 and 8.x both work.
+- `CROCKET_INSTALL` installs the CMake package (`find_package(crocket)`). ON when crocket is the top-level project, OFF when it is a dependency.
 
 ## Working on crocket
 
@@ -2284,7 +2327,9 @@ don't need it.
 in `ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg` on every push to `main` and every
 pull request. The image already has GCC 16.2 and libpqxx, so the job does not run
 `./dev setup` or `./dev gcc`. It caches ccache, not a compiler build. A second job
-builds libpqxx 8 and runs the database test. Builds go to `build-dev/` (Debug), `build/`
+builds libpqxx 8 and runs the database test.
+[`.github/workflows/consumer.yml`](.github/workflows/consumer.yml) uses the same image:
+it installs crocket into a prefix and builds `tests/consumer` with `find_package`. Builds go to `build-dev/` (Debug), `build/`
 (release) and `build-fuzz/` (see [Fuzzing](#fuzzing)), configured from `CMakePresets.json`. `./dev` picks the compiler in this
 order: `$CROCKET_CXX`, GCC 16.2 in `~/.local/gcc-16.2`, then `g++-16`.
 
@@ -2383,7 +2428,7 @@ target per parser:
 Each target starts from its seed inputs in `tests/fuzz/corpus/<target>/` and mutates
 them. `./dev fuzz` builds `build-fuzz/` with AddressSanitizer and coverage
 instrumentation, so an input that reaches new code is kept and mutated further. (crocket
-needs GCC, so libFuzzer, which needs clang, is out; the harness in `tests/fuzz/fuzz.cpp`
+is GCC 16.2+ only, so libFuzzer, which needs Clang, is out; the harness in `tests/fuzz/fuzz.cpp`
 does the same job.) A problem leaves the input in `build-fuzz/crashes/` (`crash-<target>-<hash>`
 or `hang-<target>-<hash>`). Replay it with `./dev fuzz <target> --replay` on that file.
 When the fix is in, copy the file into `tests/fuzz/corpus/<target>/` under a name you
@@ -2415,7 +2460,7 @@ promote it into the corpus yourself. A crash is a vulnerability: report it as
 | `static` | Static files in-process: a directory and `#embed` bytes, content types, index files, SPA fallback, routes winning, dotfiles, symlink and path-traversal misses, conditional requests, ranges, and fairings (Shield, CORS, metrics, allowed hosts). |
 | `async` | `Task<T>` handlers in-process: suspension and resumption, request context after a resume, the hop back from a foreign library's thread, `callback<T>()` (later, now, twice, abandoned), exceptions after a resume, async gRPC methods, and 200 concurrent sleeping handlers. |
 | `compile_fail.*` | Programs that must not compile. Covers acceptance item 5, where the `{age}` vs `years` diagnostic must name both identifiers, plus other misuses and a control file that must compile. |
-| `consumer` | `tests/consumer`, a small application that adds crocket with FetchContent, builds with only `crocket::crocket` linked (no C++ standard of its own), and serves one request. It also fails if crocket's targets or h2o's options leak into the application's cache. |
+| `consumer` | `tests/consumer`, a small application that adds crocket with FetchContent, builds with only `crocket::crocket` linked (no C++ standard of its own), and serves one request. It also fails if crocket's targets or h2o's options leak into the application's cache. The same project, driven by `find_package` after `cmake --install`, is [`.github/workflows/consumer.yml`](.github/workflows/consumer.yml). |
 | `tls_h2` | Real sockets, self-signed TLS, ALPN h2 and http/1.1, and the handler suite over both, including custom headers, `X-Request-Id`, CORS preflight, 431 for oversized headers and too many headers, a 304 for a matching `If-None-Match`, security headers, 20 async handlers sharing 2 workers, and a deadline waking a sleeping task, requests queued past their deadline never running their handler, and `crocket_workers_stuck` for handlers that ignore the deadline. Also adaptive placement on the socket: a plain route starts on workers, and a `Pool` route stays there. Promotion, a single slow sample, and demotion are `placement`, which feeds the durations in, because a shared runner cannot promise 1,000 wall-clock samples under 100 µs. Also h2 bodies larger than the flow-control window, chunked uploads, a 413 that keeps the h1 connection, a handler longer than the h2 idle timeout, TLS certificate reload (a replaced file, a broken one, SIGHUP, a request in flight across it), connection limits (waiting at `max_connections`, closed past `max_connections_per_ip`), `http2_max_streams` in SETTINGS, `max_body_memory`, and graceful drain (acceptance item 7). Needs `openssl` and a curl built with HTTP/2. Uses ports 18443 and 8000. |
 | `grpc` | Protobuf encoding byte for byte, decode errors, unary calls, status mapping, the generated `.proto` and mount validation, in-process. |
 | `openapi` | The OpenAPI document for an API using every parameter, body and return type, checked piece by piece (schemas for every member kind and annotation, variants, recursion, name clashes, every `$ref` resolving), and served by the `OpenApi` fairing with its docs page. |

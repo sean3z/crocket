@@ -187,8 +187,8 @@ h2o only, as the static library `libh2o-evloop`. FetchContent pins a commit, whi
 ## Compiler and modules
 
 - Application code that uses annotations and `reflect_routes` needs C++26 reflection.
-  crocket is developed on GCC 16; Clang follows as its reflection support lands. MSVC
-  is out until it ships `^^`.
+  crocket is GCC 16.2+ only until mainline Clang ships P2996 reflection, at which
+  point it should work without shims. MSVC is out until it ships `^^`.
 - Handlers live in a namespace or class the mount site can reflect.
 - Modules themselves are not reflectable: reflect the exported namespace inside them.
 

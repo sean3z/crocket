@@ -34,7 +34,7 @@ Most C++ web frameworks bind routes with runtime registration (`app.get("/x", la
 - **The API describes itself.** The same signatures and structs produce an [OpenAPI document](#openapi) and a `.proto`, which can't drift from the code because they are read from it.
 - **Handlers stay testable.** Because they are plain functions, you can call them directly in unit tests, step into them in a debugger, and navigate to them in an IDE.
 
-The trade-off is toolchain reach and build time. You need a compiler with C++26 reflection (developed on GCC 16), and heavily annotated translation units compile more slowly than hand-registered routes.
+The trade-off is toolchain reach and build time. You need GCC 16.2 or later, and heavily annotated translation units compile more slowly than hand-registered routes.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for crocket's goals, non-goals and principles, and
 [docs/ENGINE.md](docs/ENGINE.md) for how the wire engine works.
@@ -2233,7 +2233,8 @@ headers or your CMake cache.
 You need:
 
 - **GCC 16.2 or later.** Ubuntu 26.04's `g++-16` package is too old (see
-  [Building](#building)). Clang is not tested yet.
+  [Building](#building)). crocket is GCC 16.2+ only until mainline Clang ships
+  P2996 reflection, at which point it should work without shims.
 - **CMake 3.28 or later**, and Ninja or Make.
 - **OpenSSL and zlib development headers** (`libssl-dev`, `zlib1g-dev`), and `perl`,
   which h2o's build runs to generate a header.
@@ -2383,7 +2384,7 @@ target per parser:
 Each target starts from its seed inputs in `tests/fuzz/corpus/<target>/` and mutates
 them. `./dev fuzz` builds `build-fuzz/` with AddressSanitizer and coverage
 instrumentation, so an input that reaches new code is kept and mutated further. (crocket
-needs GCC, so libFuzzer, which needs clang, is out; the harness in `tests/fuzz/fuzz.cpp`
+is GCC 16.2+ only, so libFuzzer, which needs Clang, is out; the harness in `tests/fuzz/fuzz.cpp`
 does the same job.) A problem leaves the input in `build-fuzz/crashes/` (`crash-<target>-<hash>`
 or `hang-<target>-<hash>`). Replay it with `./dev fuzz <target> --replay` on that file.
 When the fix is in, copy the file into `tests/fuzz/corpus/<target>/` under a name you

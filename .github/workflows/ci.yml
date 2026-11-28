@@ -119,10 +119,6 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 120
-    permissions:
-      actions: write
-      contents: read
-      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -228,10 +224,6 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 90
-    permissions:
-      actions: write
-      contents: read
-      packages: read
     services:
       postgres:
         image: postgres:17
@@ -261,12 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           apt-get update -q
-          if ! apt-get install -y -q --no-install-recommends python3 gcovr; then
-            apt-get install -y -q --no-install-recommends python3 python3-pip python3-venv
-            python3 -m venv /opt/gcovr
-            /opt/gcovr/bin/pip install gcovr
-            ln -sfn /opt/gcovr/bin/gcovr /usr/local/bin/gcovr
-          fi
+          apt-get install -y -q --no-install-recommends python3 gcovr
 
       - name: Build and test with gcov
         run: |
@@ -336,9 +323,6 @@ jobs:
     name: clang-p2996
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    permissions:
-      actions: write
-      contents: read
     env:
       CLANG_PREFIX: ${{ github.workspace }}/opt/clang-p2996
     steps:

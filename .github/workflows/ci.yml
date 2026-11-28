@@ -172,16 +172,14 @@ jobs:
             # null and nonnull-attribute were not enough: basic_string.tcc:399
             # still rejected `p != 0` on a route literal. Probe a constexpr
             # std::string and keep the smallest -fno-sanitize set that compiles.
-            probe=/tmp/ubsan-route.cpp
-            printf '%s\n' \
-              '#include <string>' \
-              '#include <string_view>' \
-              'constexpr int n() {' \
-              '  std::string s("/hello/{name}/{age}");' \
-              '  std::string_view v(s);' \
-              '  return (int)v.find("hello");' \
-              '}' \
-              'static_assert(n() == 1);' > "$probe"
+            # A plain constexpr std::string compiles with -fno-sanitize=null, but
+            # examples/hello.cpp does not. Probe that translation unit.
+            mkdir -p /tmp/ubsan-inc/crocket
+            printf '%s\n' '#pragma once' '#include <string_view>' \
+              'namespace crocket::version {' \
+              'inline constexpr int major = 0, minor = 0, patch = 0;' \
+              'inline constexpr std::string_view string = "0", commit = "unknown", compiler = "probe";' \
+              '}' > /tmp/ubsan-inc/crocket/version.hpp
             found=""
             for drop in \
               null \
@@ -193,9 +191,10 @@ jobs:
               null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds,object-size \
               null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds,object-size,builtin
             do
-              if /opt/gcc-16.2/bin/g++-16.2 -std=c++26 -fsanitize=undefined \
-                   -fno-sanitize-recover=undefined -fno-sanitize="$drop" \
-                   -c "$probe" -o /tmp/ubsan-probe.o >/tmp/ubsan-probe.err 2>&1; then
+              if /opt/gcc-16.2/bin/g++-16.2 -std=c++26 -freflection \
+                   -I/tmp/ubsan-inc -Iinclude \
+                   -fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize="$drop" \
+                   -c examples/hello.cpp -o /tmp/ubsan-probe.o >/tmp/ubsan-probe.err 2>&1; then
                 found=$drop
                 break
               fi

@@ -309,10 +309,26 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
     } else {
       client = nullptr;
     }
+    // h2o still uses this pool until the callback that called finish() returns
+    // to http1client. Freeing it here is a use-after-free in h2o_strdup.
+    // The message runs on a later turn of the loop.
     if (pool) {
-      h2o_mem_clear_pool(pool);
-      std::free(pool);
+      auto* p = pool;
       pool = nullptr;
+      Pin* pin = t_pin;
+      if (!pin) {
+        std::lock_guard lk(g_mu);
+        pin = g_pin;
+      }
+      if (pin) {
+        post_async(pin, [p] {
+          h2o_mem_clear_pool(p);
+          std::free(p);
+        });
+      } else {
+        h2o_mem_clear_pool(p);
+        std::free(p);
+      }
     }
     if (suspended.load(std::memory_order_acquire) && handle) crocket::detail::resume_on_worker(exchange, handle);
   }
@@ -812,12 +828,13 @@ class Perform {
     attempt_->handle = handle;
     attempt_->exchange = crocket::detail::current_exchange();
     attempt_->arm_stop();
-    attempt_->suspended.store(true, std::memory_order_release);
     std::lock_guard lk(g_mu);
     if (!g_pin) {
+      // Not suspended yet: finish() must not also resume the coroutine.
       attempt_->finish_unavailable("no event loop");
       return false;
     }
+    attempt_->suspended.store(true, std::memory_order_release);
     post_async(g_pin, [attempt = attempt_] { attempt->start(); });
     return !attempt_->settled.load();
   }

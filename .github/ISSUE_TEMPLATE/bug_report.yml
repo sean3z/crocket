@@ -20,8 +20,8 @@ body:
     id: compiler
     attributes:
       label: Compiler
-      description: GCC 16.2 or later is the supported compiler. clang-p2996 is experimental and not supported.
-      placeholder: GCC
+      description: GCC 16.2 or later on Linux is the only supported compiler.
+      placeholder: GCC 16.2
     validations:
       required: true
   - type: input

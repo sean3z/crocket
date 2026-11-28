@@ -8,23 +8,17 @@ The code of conduct is [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Build
 
-crocket is C++26. The supported compiler is GCC 16.2 or later. The `crocket`
-target sets C++26 and, for GCC, adds `-freflection` as a public compile option,
-so a program that links `crocket::crocket` does not repeat those flags. The
-flags are `-std=c++26 -freflection`.
+crocket is C++26. GCC 16.2 or later on Linux is the only supported
+compiler. The `crocket` target sets C++26 and adds `-freflection` as a
+public compile option, so a program that links `crocket::crocket` does not
+repeat those flags. The flags are `-std=c++26 -freflection`. See
+[docs/STABILITY.md](docs/STABILITY.md).
 
 Ubuntu 26.04's packaged `g++-16` snapshot is not usable. The README explains
 why, and [Building from source](README.md#building-from-source) is how to
 install packages and build GCC 16.2 on that release. `./dev` then picks the
 compiler in this order: `$CROCKET_CXX`, GCC 16.2 under `~/.local/gcc-16.2`,
 then `g++-16`.
-
-Bloomberg's [clang-p2996](https://github.com/bloomberg/clang-p2996) is
-experimental. For Clang, the target also adds `-fexpansion-statements`,
-`-fannotation-attributes`, and `-fparameter-reflection`. CI runs that fork
-as an experimental job. GCC 16.2 remains the supported compiler. A Clang
-that does not implement P2996 cannot build crocket. See
-[docs/STABILITY.md](docs/STABILITY.md).
 
 `./dev` is the entry point for working on crocket. It needs CMake 3.29 or
 later (what [CMakePresets.json](CMakePresets.json) requires) and Ninja. With
@@ -49,8 +43,8 @@ README's [Tests](README.md#tests) table is the list of what each one covers.
 
 Follow [docs/style.md](docs/style.md) for new code and for the lines you
 touch. Don't reformat a file to match it, and don't rename a public API for
-style. There is no `.clang-format`. clang-format mangles the reflection syntax
-this tree uses (`[[= ...]]`, `template for`, `[: ... :]`).
+style. CI does not format. Format by hand: a formatter mangles the reflection
+syntax this tree uses (`[[= ...]]`, `template for`, `[: ... :]`).
 
 The language is C++26. Functions use a trailing return type. `main` in the
 examples and tests is `int main()`, as in `examples/hello.cpp`:

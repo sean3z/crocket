@@ -20,6 +20,8 @@ is the only way to report.
 
 ## Supported versions
 
+The only supported compiler is GCC 16.2 or later, on Linux.
+
 Security fixes ship on the latest minor and the previous minor. Today that
 is 0.5.x and 0.4.x. A fix on a line ships as a new patch of that minor.
 When a newer minor is released, the older of those two lines stops

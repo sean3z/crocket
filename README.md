@@ -2233,9 +2233,9 @@ headers or your CMake cache.
 
 You need:
 
-- **GCC 16.2 or later.** Ubuntu 26.04's `g++-16` package is too old (see
-  [Building](#building)). Bloomberg's clang-p2996 is experimental and is not a
-  supported compiler (see [docs/STABILITY.md](docs/STABILITY.md)).
+- **GCC 16.2 or later, on Linux.** That is the only supported compiler.
+  Ubuntu 26.04's `g++-16` package is too old (see [Building](#building) and
+  [docs/STABILITY.md](docs/STABILITY.md)).
 - **CMake 3.28 or later**, and Ninja or Make.
 - **OpenSSL and zlib development headers** (`libssl-dev`, `zlib1g-dev`), and `perl`,
   which h2o's build runs to generate a header.

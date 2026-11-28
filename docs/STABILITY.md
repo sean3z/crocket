@@ -98,17 +98,13 @@ These rules apply once 1.0 is released. They do not apply to 0.x.
 
 ## Compilers
 
-Supported: GCC 16.2 or later, C++26, with `-std=c++26 -freflection`. The
-`crocket` target adds `-freflection` for GCC. Ubuntu 26.04's packaged
-`g++-16` snapshot (`16-20260322`) is not supported. Its reflection bugs break
-a translation unit that mounts routes.
+GCC 16.2 or later on Linux is the only supported compiler. The language is
+C++26, with `-std=c++26 -freflection`. The `crocket` target adds
+`-freflection`. Ubuntu 26.04's packaged `g++-16` snapshot (`16-20260322`)
+is not supported. Its reflection bugs break a translation unit that mounts
+routes.
 
-Experimental: Bloomberg's clang-p2996. CMake accepts that fork and adds
-`-freflection`, `-fexpansion-statements`, `-fannotation-attributes`, and
-`-fparameter-reflection`. CI runs it as an experimental job
-([#68](https://github.com/sean3z/crocket/pull/68)). GCC 16.2 remains the
-supported compiler. The test suite does not fully pass on that fork. A
-Clang without P2996 cannot compile crocket.
+Clang will be supported once mainline Clang ships C++26 reflection (P2996).
 
 ## Platforms
 

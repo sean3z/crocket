@@ -14,8 +14,7 @@ from outside the project, for example
 ## [Unreleased]
 
 The release job attaches the SBOM files when a GitHub Release for the tag
-already exists, and crocket configures with clang-p2996 as an experimental
-compiler. GCC 16.2 remains the supported compiler.
+already exists.
 
 ### Fixed
 - **Release job.** Creating the GitHub Release creates the version tag, so
@@ -34,16 +33,6 @@ compiler. GCC 16.2 remains the supported compiler.
   ([#66](https://github.com/sean3z/crocket/pull/66)).
 
 ### Added
-- **clang-p2996, experimental.** The reflection check and the public compile
-  options accept Bloomberg's clang-p2996 as well as GCC. GCC still gets
-  `-freflection` only. Clang also gets `-fexpansion-statements`,
-  `-fannotation-attributes`, and `-fparameter-reflection`. Where the fork's
-  library differs (annotation queries, `std::meta::exception`,
-  `std::move_only_function`, `std::atomic<std::shared_ptr>`), the code uses
-  the standard facility when the compiler has it, so a GCC 16.2 build is
-  unchanged. GCC 16.2 remains the supported compiler, and the test suite
-  does not fully pass on the clang-p2996 that was tried
-  ([#65](https://github.com/sean3z/crocket/pull/65)).
 - **Support policy.** Security fixes ship on the latest minor and the previous
   minor (0.5.x and 0.4.x today). After 1.0, a deprecated public API is removed
   only in a major. A vulnerability report, and a code of conduct report, go

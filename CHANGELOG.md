@@ -32,6 +32,10 @@ this tree yet.
   `crocket-hello-sbom` artifact instead of failing because that name is
   already present
   ([#64](https://github.com/sean3z/crocket/pull/64)).
+- **`./dev help`.** The help text ran `` `auth` `` as a command and expanded
+  `$H2LOAD` under `set -u`, so `./dev help` exited before printing the
+  commands. Both are now literal text
+  ([#66](https://github.com/sean3z/crocket/pull/66)).
 
 ### Added
 - **clang-p2996, experimental.** The reflection check and the public compile

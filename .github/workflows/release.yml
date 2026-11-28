@@ -191,7 +191,7 @@ jobs:
       # A re-run of this job keeps the artifact name. upload-artifact@v4
       # fails on that name unless the previous copy is replaced, and the
       # release job downloads the artifact by this name.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crocket-hello-sbom
           path: sbom/

@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # docker/hello.Dockerfile and docker/toolchain.Dockerfile. Dependabot's
+  # docker fetcher matches names containing "dockerfile" or "containerfile".
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly

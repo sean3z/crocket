@@ -1,0 +1,60 @@
+name: Scorecard supply-chain security
+# Public-repo workflow from ossf/scorecard-action v2.6.0, plus pull_request
+# so SARIF is uploaded for a PR. The Scorecard API keeps results for the
+# default branch, so publish_results is off on pull requests. The API had no
+# project page for this repository when the workflow was added, so README
+# does not carry a badge.
+
+'on':
+  branch_protection_rule:
+  schedule:
+    - cron: '15 14 * * 0'
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+# Blocks all cache access. Added to GitHub Actions in September 2026, so
+# some workflow linters may not recognize it yet.
+cache-mode: none
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      security-events: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: ${{ github.event_name != 'pull_request' }}
+          fail_on_publish_error: true
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SARIF file
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif

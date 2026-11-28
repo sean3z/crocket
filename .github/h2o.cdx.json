@@ -1,0 +1,31 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "name": "h2o",
+      "version": "8c95f0682c3ff573c8ab6451ed3587b82eb15a4d",
+      "description": "HTTP/1.1, HTTP/2 and TLS engine linked statically into crocket. h2o has no release since 2.2.6; this version is the master commit pinned in cmake/h2o.cmake.",
+      "purl": "pkg:github/h2o/h2o@8c95f0682c3ff573c8ab6451ed3587b82eb15a4d",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/h2o/h2o/commit/8c95f0682c3ff573c8ab6451ed3587b82eb15a4d"
+        },
+        {
+          "type": "website",
+          "url": "https://github.com/h2o/h2o"
+        }
+      ]
+    }
+  ]
+}

@@ -34,17 +34,25 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      CCACHE_DIR: /github/home/.cache/ccache
+      CCACHE_DIR: /github/home/.cache/ccache-check
       CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: h2o SBOM component matches the pin
+        run: |
+          set -euo pipefail
+          pin=$(sed -n 's/^set(CROCKET_H2O_COMMIT \([0-9a-f]\{40\}\).*/\1/p' cmake/h2o.cmake)
+          test -n "$pin"
+          grep -q "\"version\": \"$pin\"" .github/h2o.cdx.json
+          grep -q "pkg:github/h2o/h2o@$pin" .github/h2o.cdx.json
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: /github/home/.cache/ccache
-          key: ccache-${{ github.sha }}
-          restore-keys: ccache-
+          path: /github/home/.cache/ccache-check
+          key: ccache-check-${{ github.sha }}
+          restore-keys: ccache-check-
 
       - name: Release build and all tests
         run: ./dev check
@@ -78,7 +86,7 @@ jobs:
       PQXX_VERSION: 8.0.2
       CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Build libpqxx ${{ env.PQXX_VERSION }}
         run: |
@@ -99,3 +107,341 @@ jobs:
           grep -q 'libpqxx_DIR:PATH=/opt/pqxx8' build-pqxx8/CMakeCache.txt  # not the image's 7.10
           cmake --build build-pqxx8 --target crocket_db_test crocket_heroes
           LD_LIBRARY_PATH="$(dirname "$(/opt/gcc-16.2/bin/g++-16.2 -print-file-name=libstdc++.so)")" ./build-pqxx8/tests/crocket_db_test
+
+  # UndefinedBehaviorSanitizer, GCC 16.2, full ctest. No suppression file.
+  # ThreadSanitizer is its own job: it sets ASLR on the runner, not in a
+  # privileged container.
+  sanitize:
+    # GCC 16.2 rejects constexpr route strings under -fsanitize=undefined for every tried -fno-sanitize set, so this job cannot build.
+    name: ${{ matrix.title }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The build step probes the smallest -fno-sanitize set that still
+          # compiles a constexpr route string. null and nonnull-attribute were
+          # not enough. Every other undefined check still aborts.
+          - id: ubsan
+            title: UndefinedBehaviorSanitizer
+            flags: "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=null,nonnull-attribute -fno-omit-frame-pointer -g"
+            link: "-fsanitize=undefined"
+            runtime: UBSAN_OPTIONS
+            runtime_value: "print_stacktrace=1:halt_on_error=1"
+            jobs: "0"
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache-${{ matrix.id }}
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /github/home/.cache/ccache-${{ matrix.id }}
+          key: ccache-${{ matrix.id }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.id }}-
+
+      - name: Install Python
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3 util-linux
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          san_flags="${{ matrix.flags }}"
+          if [ "${{ matrix.id }}" = ubsan ]; then
+            # null and nonnull-attribute were not enough: basic_string.tcc:399
+            # still rejected `p != 0` on a route literal. Probe a constexpr
+            # std::string and keep the smallest -fno-sanitize set that compiles.
+            # A plain constexpr std::string compiles with -fno-sanitize=null, but
+            # examples/hello.cpp does not. Probe that translation unit.
+            mkdir -p /tmp/ubsan-inc/crocket
+            printf '%s\n' '#pragma once' '#include <string_view>' \
+              'namespace crocket::version {' \
+              'inline constexpr int major = 0, minor = 0, patch = 0;' \
+              'inline constexpr std::string_view string = "0", commit = "unknown", compiler = "probe";' \
+              '}' > /tmp/ubsan-inc/crocket/version.hpp
+            found=""
+            for drop in \
+              null \
+              null,nonnull-attribute \
+              null,nonnull-attribute,pointer-overflow \
+              null,nonnull-attribute,pointer-overflow,alignment \
+              null,nonnull-attribute,pointer-overflow,alignment,vptr \
+              null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds \
+              null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds,object-size \
+              null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds,object-size,builtin
+            do
+              if /opt/gcc-16.2/bin/g++-16.2 -std=c++26 -freflection \
+                   -I/tmp/ubsan-inc -Iinclude \
+                   -fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize="$drop" \
+                   -c examples/hello.cpp -o /tmp/ubsan-probe.o >/tmp/ubsan-probe.err 2>&1; then
+                found=$drop
+                break
+              fi
+            done
+            if [ -z "$found" ]; then
+              echo "constexpr route string still fails under every tried -fno-sanitize set"
+              cat /tmp/ubsan-probe.err
+              exit 1
+            fi
+            echo "UBSan constexpr route strings compile with -fno-sanitize=$found"
+            san_flags="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=$found -fno-omit-frame-pointer -g"
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_C_FLAGS="$san_flags" \
+            -DCMAKE_CXX_FLAGS="$san_flags" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.link }}" \
+            -DCROCKET_BUILD_TESTS=ON -DCROCKET_BUILD_EXAMPLES=ON
+          cmake --build build
+          # Per-test TIMEOUT properties assume an uninstrumented binary.
+          find build -name CTestTestfile.cmake -exec \
+            sed -i -E 's/TIMEOUT "[0-9]+"/TIMEOUT "1200"/g' {} +
+
+      - name: Test
+        id: test
+        run: |
+          set -euo pipefail
+          jobs="${{ matrix.jobs }}"
+          if [ "$jobs" = 0 ]; then jobs=$(nproc); fi
+          export ${{ matrix.runtime }}="${{ matrix.runtime_value }}"
+          set +e
+          ctest --test-dir build --output-on-failure --parallel "$jobs" \
+            --output-junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
+            >"$GITHUB_WORKSPACE/sanitizer.log" 2>&1
+          rc=$?
+          cat "$GITHUB_WORKSPACE/sanitizer.log"
+          exit "$rc"
+
+      - name: Summarize findings
+        if: success() || failure()
+        run: |
+          python3 .github/ctest_summary.py \
+            --junit "$GITHUB_WORKSPACE/sanitizer-junit.xml" \
+            --log "$GITHUB_WORKSPACE/sanitizer.log" \
+            --report-only \
+            --title "${{ matrix.title }}"
+
+      - name: Upload the log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            sanitizer.log
+            sanitizer-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Host sysctl, then the GCC 16.2 image on the host network so it sees that
+  # kernel setting and the Postgres published on 127.0.0.1:5432. No extra
+  # token permissions and no privileged container.
+  tsan:
+    # ASLR is lowered, but data races in task.hpp:266, client.cpp Perform, and engine_h2o.cpp drained still fail the suite and are reported, not suppressed.
+    name: ThreadSanitizer
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@127.0.0.1:5432/crocket_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: ASLR entropy for ThreadSanitizer
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ github.workspace }}/.ccache-tsan
+          key: ccache-tsan-${{ github.sha }}
+          restore-keys: ccache-tsan-
+
+      - name: Build and test
+        id: test
+        run: |
+          set -eu
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker run --rm --network host \
+            -v "${{ github.workspace }}:/src" -w /src \
+            -e CCACHE_DIR=/src/.ccache-tsan \
+            -e CROCKET_TEST_DATABASE_URL \
+            ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg \
+            sh /src/.github/tsan-ci.sh
+
+      - name: Summarize findings
+        if: success() || failure()
+        run: |
+          python3 .github/ctest_summary.py \
+            --junit sanitizer-junit.xml \
+            --log sanitizer.log \
+            --report-only \
+            --title "ThreadSanitizer"
+
+      - name: Upload the log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tsan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            sanitizer.log
+            sanitizer-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  coverage:
+    # auth and client still abort under gcov (a gdb replay exits without a stack), so there is no line percentage and this job does not block.
+    name: Coverage
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache-coverage
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /github/home/.cache/ccache-coverage
+          key: ccache-coverage-${{ github.sha }}
+          restore-keys: ccache-coverage-
+
+      - name: Install gcovr
+        run: |
+          set -euo pipefail
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3 gcovr
+
+      - name: Build and test with gcov
+        run: |
+          set -euo pipefail
+          # atomic: auth and client run the h2o thread beside the test thread.
+          # Plain gcov counter updates race. h2o is C and is outside the
+          # reported coverage, so it is not instrumented.
+          flags="--coverage -fprofile-update=atomic -fprofile-abs-path -O0 -g"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_C_FLAGS="-O0 -g" \
+            -DCMAKE_CXX_FLAGS="$flags" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage -fprofile-update=atomic" \
+            -DCROCKET_BUILD_TESTS=ON -DCROCKET_BUILD_EXAMPLES=ON
+          cmake --build build
+          ulimit -s unlimited || ulimit -s 65536
+          set +e
+          ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            apt-get install -y -q --no-install-recommends gdb
+            for name in crocket_auth_test crocket_client_test; do
+              bin=$(find build -type f -name "$name" -perm -111 | head -n 1)
+              if [ -n "$bin" ]; then
+                echo "=== gdb $name ==="
+                gdb -batch -ex 'set pagination off' -ex run -ex bt --args "$bin" || true
+              fi
+            done
+          fi
+          exit "$rc"
+
+      - name: Coverage report
+        run: |
+          set -euo pipefail
+          gcov=""
+          for candidate in /opt/gcc-16.2/bin/gcov-16.2 /opt/gcc-16.2/bin/gcov; do
+            if [ -x "$candidate" ]; then gcov=$candidate; break; fi
+          done
+          if [ -z "$gcov" ]; then
+            echo "::error::gcov not found under /opt/gcc-16.2/bin"
+            ls /opt/gcc-16.2/bin
+            exit 1
+          fi
+          mkdir -p coverage
+          gcovr --root "$GITHUB_WORKSPACE" --object-directory build \
+            --gcov-executable "$gcov" \
+            --filter 'src/' --filter 'include/crocket/' \
+            --txt coverage/summary.txt \
+            --html-details coverage/index.html \
+            --lcov coverage/coverage.lcov \
+            --print-summary | tee coverage/short.txt
+          lines=$(sed -n 's/^lines: .* out of \([0-9]*\).*/\1/p' coverage/short.txt)
+          if [[ -z $lines || $lines == 0 ]]; then
+            echo "::error::gcovr counted no lines in src/ and include/crocket"
+            exit 1
+          fi
+          {
+            echo "### Coverage"
+            echo
+            echo "Line, branch, and function coverage of \`src/\` and \`include/crocket/\`. Tests and the pinned h2o sources are not in the percentage."
+            echo
+            echo '```'
+            grep -E '^(lines|branches|functions):' coverage/short.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

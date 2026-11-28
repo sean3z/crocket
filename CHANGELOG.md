@@ -13,6 +13,25 @@ from outside the project, for example
 
 ## [Unreleased]
 
+The release job attaches the SBOM files when a GitHub Release for the tag
+already exists.
+
+### Fixed
+- **Release job.** Creating the GitHub Release creates the version tag, so
+  the job can start after that release already exists. It used to fail at
+  `gh release create` with "a release with the same tag name already exists"
+  and never attach the CycloneDX and SPDX files. The job now creates the
+  release only when it is missing. When the release is already there, its
+  title and notes stay as they are and the two SBOM files are uploaded with
+  `gh release upload --clobber`. A rerun also overwrites the
+  `crocket-hello-sbom` artifact instead of failing because that name is
+  already present
+  ([#64](https://github.com/sean3z/crocket/pull/64)).
+- **`./dev help`.** The help text ran `` `auth` `` as a command and expanded
+  `$H2LOAD` under `set -u`, so `./dev help` exited before printing the
+  commands. Both are now literal text
+  ([#66](https://github.com/sean3z/crocket/pull/66)).
+
 ### Added
 - **CMake package.** `cmake --install` exports `crocket::crocket` for
   `find_package(crocket CONFIG REQUIRED)`. C++26 and `-freflection` travel with
@@ -22,6 +41,13 @@ from outside the project, for example
   Threads are found for the consumer. Version compatibility is
   `SameMinorVersion`: a 0.x minor may break the API, a patch may not
   ([#67](https://github.com/sean3z/crocket/pull/67)).
+- **Support policy.** Security fixes ship on the latest minor and the previous
+  minor (0.5.x and 0.4.x today). After 1.0, a deprecated public API is removed
+  only in a major. A vulnerability report, and a code of conduct report, go
+  through the GitHub private security advisory form. See
+  [SECURITY.md](SECURITY.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
+  [docs/STABILITY.md](docs/STABILITY.md)
+  ([#66](https://github.com/sean3z/crocket/pull/66)).
 
 ## [0.5.3] - 2026-11-27
 

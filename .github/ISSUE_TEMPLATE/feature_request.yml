@@ -1,0 +1,23 @@
+name: Feature request
+description: A change you want in crocket
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Questions go to [GitHub Discussions](https://github.com/sean3z/crocket/discussions/categories/q-a).
+        A vulnerability belongs in a private advisory, as
+        [SECURITY.md](https://github.com/sean3z/crocket/blob/main/SECURITY.md) describes.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you cannot do today, and who it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behavior you want. Note if it would break an existing program.
+    validations:
+      required: true

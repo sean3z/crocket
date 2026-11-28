@@ -15,15 +15,21 @@ The report goes to the maintainers and is not a public issue. Please include:
 Do not open a public GitHub issue for a vulnerability that is not yet fixed, and
 do not put a crashing input in a public place.
 
-The repository does not publish a separate security email address. The advisory
-form is the way to report.
+The repository does not publish a security email address. The advisory form
+is the only way to report.
 
 ## Supported versions
 
-Security fixes ship on the latest stable release (the `X.Y.Z` tag on the
-[stable channel](README.md#versions-and-channels)). `main` and experimental
-(`X.Y.Z-rc.N`) tags are signed the same way, but they are not a supported
-release. Older tags are not maintained.
+The only supported compiler is GCC 16.2 or later, on Linux.
+
+Security fixes ship on the latest minor and the previous minor. Today that
+is 0.5.x and 0.4.x. A fix on a line ships as a new patch of that minor.
+When a newer minor is released, the older of those two lines stops
+receiving fixes.
+
+`main` and experimental (`X.Y.Z-rc.N`) tags are signed the same way, but
+they are not a supported release. Minors older than the previous one are
+not maintained.
 
 ## Scope
 

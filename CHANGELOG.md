@@ -21,7 +21,8 @@ from outside the project, for example
   are optional components and resolve only when that library was built. The
   pinned h2o static library is installed inside the package; OpenSSL, zlib, and
   Threads are found for the consumer. Version compatibility is
-  `SameMinorVersion`: a 0.x minor may break the API, a patch may not.
+  `SameMinorVersion`: a 0.x minor may break the API, a patch may not
+  ([#67](https://github.com/sean3z/crocket/pull/67)).
 
 ## [0.5.3] - 2026-11-27
 

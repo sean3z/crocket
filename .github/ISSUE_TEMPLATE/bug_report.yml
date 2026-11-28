@@ -1,0 +1,50 @@
+name: Bug report
+description: A crocket behavior that does not match the documentation
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A vulnerability belongs in a private advisory, as
+        [SECURITY.md](https://github.com/sean3z/crocket/blob/main/SECURITY.md)
+        describes, not in a public issue.
+
+        Questions go to [GitHub Discussions](https://github.com/sean3z/crocket/discussions/categories/q-a).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead. A small program or a request that shows it is more useful than a paraphrase.
+    validations:
+      required: true
+  - type: input
+    id: compiler
+    attributes:
+      label: Compiler
+      description: GCC 16.2 or later is the supported compiler. clang-p2996 is experimental and not supported.
+      placeholder: GCC
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The compiler version (for example 16.2.0).
+      placeholder: 16.2.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Distribution and version.
+      placeholder: Ubuntu 26.04
+    validations:
+      required: true
+  - type: input
+    id: crocket-version
+    attributes:
+      label: crocket version
+      description: A release tag, `crocket::version::string`, or a git commit.
+      placeholder: 0.5.3
+    validations:
+      required: true

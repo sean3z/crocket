@@ -2206,6 +2206,8 @@ release is in [CHANGELOG.md](CHANGELOG.md) and on
 [GitHub Releases](https://github.com/sean3z/crocket/releases). 1.0 is not released.
 There is no compatibility shim: for each minor you cross, read that version's
 Changed section and rebuild. Pin a tag or a commit for a vendored copy. `main` moves.
+A draft of the API stability and support policy is [docs/STABILITY.md](docs/STABILITY.md).
+It is not in force.
 
 | Channel | Git ref | Docker tags (`ghcr.io/sean3z/crocket-hello`) | For |
 |---|---|---|---|
@@ -2233,7 +2235,8 @@ headers or your CMake cache.
 You need:
 
 - **GCC 16.2 or later.** Ubuntu 26.04's `g++-16` package is too old (see
-  [Building](#building)). Clang is not tested yet.
+  [Building](#building)). Bloomberg's clang-p2996 is experimental and is not a
+  supported compiler (see [docs/STABILITY.md](docs/STABILITY.md)).
 - **CMake 3.28 or later**, and Ninja or Make.
 - **OpenSSL and zlib development headers** (`libssl-dev`, `zlib1g-dev`), and `perl`,
   which h2o's build runs to generate a header.
@@ -2430,6 +2433,9 @@ What's planned on the way to 1.0, including features not in crocket yet, is trac
 [Roadmap to 1.0](https://github.com/sean3z/crocket/issues/37).
 
 ## Contributing
+
+How to build, test, and open a pull request is [CONTRIBUTING.md](CONTRIBUTING.md).
+The code of conduct is [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 Issues and pull requests are welcome. Report a vulnerability in private, as
 [SECURITY.md](SECURITY.md) describes, not in a public issue. Style for new and touched code is [docs/style.md](docs/style.md). To get a working tree, follow

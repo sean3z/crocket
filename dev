@@ -36,7 +36,7 @@ ${B}./dev${R} <command> [args]
   bench [options] [load|micro|auth|client|log] [scenario...]
                             Benchmarks on the release tree: load (h2load against
                             crocket_bench over http/1.1 and h2c) and micro (in-process
-                            timings and allocations). Both by default. `auth` is
+                            timings and allocations). Both by default. \`auth\` is
                             separate: me(Auth<>) with auth off, a cache hit, and a
                             cache miss (needs crocket::auth). Options:
                               --save NAME     keep the results as bench/results/NAME.tsv
@@ -53,7 +53,7 @@ ${B}./dev${R} <command> [args]
                                               from constants: the CPU crocket adds per
                                               request, over HTTP/1.1 and h2c
                             Numbers compare only on the same machine. h2load comes from
-                            nghttp2-client (./dev setup); $H2LOAD overrides the path.
+                            nghttp2-client (./dev setup); \$H2LOAD overrides the path.
   fuzz [target|all] [--seconds N] [--seed N] [--save] [--replay FILE...]
                             Fuzz the parsers of untrusted input (tests/fuzz: json,
                             json_typed, proto, query, route, request, h2, and jwt

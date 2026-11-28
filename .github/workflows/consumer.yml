@@ -22,7 +22,7 @@ jobs:
     env:
       CCACHE_DIR: /github/home/.cache/ccache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Restore ccache
         uses: actions/cache@v4

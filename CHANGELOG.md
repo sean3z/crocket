@@ -17,6 +17,16 @@ The release job attaches the SBOM files when a GitHub Release for the tag
 already exists.
 
 ### Fixed
+- **Races in `sync_wait`, the HTTP client, and shutdown.** `sync_wait` writes
+  the result on the thread that finishes the coroutine; the waiting thread
+  reads it. A release store now publishes that write, and the waiter
+  acquire-loads it before reading. An outbound attempt could be resumed by
+  `finish` and also continued from `await_suspend` when the event loop
+  completed in between, which freed the attempt while `await_suspend` was
+  still using it. One atomic decides which side continues. Each event loop
+  stores whether it drained with release, and shutdown acquire-loads that
+  flag after the drain latch
+  ([#80](https://github.com/sean3z/crocket/pull/80)).
 - **Idle connections behind a load balancer.** crocket now sets the idle
   timeout instead of leaving h2o's 10 second default. `timeouts.idle`
   (10 seconds) closes an idle connection from an ordinary peer.

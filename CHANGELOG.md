@@ -17,6 +17,17 @@ The release job attaches the SBOM files when a GitHub Release for the tag
 already exists.
 
 ### Fixed
+- **Idle connections behind a load balancer.** crocket now sets the idle
+  timeout instead of leaving h2o's 10 second default. `timeouts.idle`
+  (10 seconds) closes an idle connection from an ordinary peer.
+  `timeouts.idle_trusted` (620 seconds) is used when the peer is in
+  `proxy.trusted`, so a load balancer with a shorter idle timeout is the
+  side that closes. If crocket closed first, the balancer could reuse the
+  connection while that close was in flight and return 502. Setting
+  `proxy.trusted` is all most deployments need. `CROCKET_IDLE_TIMEOUT` and
+  `CROCKET_IDLE_TRUSTED_TIMEOUT` set the two values. The dev profile does
+  not change them
+  ([#79](https://github.com/sean3z/crocket/pull/79)).
 - **`Date` response header.** Every response now sends an RFC 9110 IMF-fixdate
   `Date`, including errors, 304s, HEAD and static files. The string is h2o's
   per-event-loop timestamp cache, refreshed at most once a second. A `Date` the

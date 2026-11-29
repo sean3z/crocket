@@ -275,7 +275,7 @@ class Loop final : public Executor {
 
   /// The loop's thread: serve until stop, then drain and close (see Engine::run).
   void serve();
-  [[nodiscard]] bool drained() const { return drained_; }
+  [[nodiscard]] auto drained() const noexcept -> bool { return drained_.load(std::memory_order_acquire); }
   [[nodiscard]] bool cleaned_up() const { return cleaned_up_; }
   [[nodiscard]] int wake_fd() const { return wake_fd_; }
   /// New connections use `fresh` (whose reference this loop takes over).
@@ -366,7 +366,7 @@ class Loop final : public Executor {
   int wake_fd_ = -1;
   Receiver done_rx_{};
   Receiver jobs_rx_{};
-  bool drained_ = false;
+  std::atomic<bool> drained_{false};  // release on this loop, acquire in Engine::run
   bool cleaned_up_ = false;
   bool disposed_ = false;  // h2o context and evloop freed on this loop's thread
   std::atomic<bool> paused_{false};  // not accepting: at max_connections
@@ -1073,7 +1073,7 @@ void Loop::serve() {
   if (trusted_) h2o_context_request_shutdown(&trusted_ctx_);
   auto drain_until = Clock::now() + cfg_.timeouts.drain;
   while ((!live_.empty() || e_.outstanding_.load() > 0) && Clock::now() < drain_until) h2o_evloop_run(ctx_.loop, 50);
-  drained_ = live_.empty() && e_.outstanding_.load() == 0;
+  drained_.store(live_.empty() && e_.outstanding_.load() == 0, std::memory_order_release);
   for (auto& [txn, s] : live_) s->stop.request_stop();  // what is left is told to stop
   e_.loops_drained_->count_down();
 

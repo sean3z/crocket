@@ -17,6 +17,29 @@ The release job attaches the SBOM files when a GitHub Release for the tag
 already exists.
 
 ### Fixed
+- **Races in `sync_wait`, the HTTP client, and shutdown.** `sync_wait` writes
+  the result on the thread that finishes the coroutine; the waiting thread
+  reads it. A release store publishes that write. A worker does not resume
+  or destroy that frame until `sync_wait`'s call has returned. An outbound
+  attempt could be resumed by `finish` and also continued from
+  `await_suspend` when the event loop completed in between, which freed the
+  attempt while `await_suspend` was still using it. One atomic decides which
+  side continues. h2o keeps the name and value pointers it is given and
+  reads them after `on_connect` returns, so a header name built in a
+  temporary (idempotency-key, x-request-id) was already dead; both are
+  copied into the request pool. A timeout was treated as an h2o callback
+  and did not cancel the client, so that pool was freed while h2o was still
+  parsing the response. The attempt holds itself until the pool is released.
+  An async handler's frame stays unpublished until `run_routes` returns, so a
+  worker cannot resume it while that call is still writing the frame.
+  Each event loop stores whether it drained with release,
+  and shutdown acquire-loads that flag after the drain latch
+  ([#80](https://github.com/sean3z/crocket/pull/80)).
+- **A log line dropped while the buffer had room.** Lines waiting are
+  `queued` minus `written`. Those counters move separately, so a reader can
+  see an older `queued` and a newer `written`. The subtraction wraps, the
+  buffer looks full, and the line is discarded
+  ([#80](https://github.com/sean3z/crocket/pull/80)).
 - **Idle connections behind a load balancer.** crocket now sets the idle
   timeout instead of leaving h2o's 10 second default. `timeouts.idle`
   (10 seconds) closes an idle connection from an ordinary peer.

@@ -7,6 +7,7 @@
 // context (log lines, Deadline): an awaitable from another library that resumes
 // on its own thread is followed by a hop back.
 
+#include <atomic>
 #include <coroutine>
 #include <exception>
 #include <optional>
@@ -40,15 +41,44 @@ template <class T> inline constexpr bool is_task_v = false;
 template <class T> inline constexpr bool is_task_v<Task<T>> = true;
 template <class T> inline constexpr bool is_task_v<Hop<T>> = true;
 
+/// sync_wait's stack gate. The ramp sets ramp_done only after it has returned,
+/// so a worker must not resume that frame before then: final_suspend destroys it.
+struct SyncGate {
+  std::atomic<bool> ramp_done{false};
+  std::atomic<bool> ready{false};
+  std::binary_semaphore sem{0};
+  std::thread::id owner{std::this_thread::get_id()};
+
+  void wait_for_ramp() noexcept {
+    if (std::this_thread::get_id() == owner) return;
+    while (!ramp_done.load(std::memory_order_acquire)) ramp_done.wait(false, std::memory_order_acquire);
+  }
+};
+
+inline thread_local SyncGate* t_sync_gate = nullptr;
+
+inline auto current_sync_gate() noexcept -> SyncGate* { return t_sync_gate; }
+
+struct SyncGateInstall {
+  SyncGate* prev;
+  explicit SyncGateInstall(SyncGate* g) noexcept : prev(std::exchange(t_sync_gate, g)) {}
+  ~SyncGateInstall() { t_sync_gate = prev; }
+  SyncGateInstall(const SyncGateInstall&) = delete;
+};
+
 struct TaskPromiseBase {
   std::coroutine_handle<> continuation = std::noop_coroutine();
+  SyncGate* gate = nullptr;
   std::exception_ptr error;
 
   std::suspend_always initial_suspend() noexcept { return {}; }
   struct FinalAwaiter {
     bool await_ready() noexcept { return false; }
     template <class P>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+    auto await_suspend(std::coroutine_handle<P> h) noexcept -> std::coroutine_handle<> {
+      // The continuation may be sync_wait's frame. Resume it only after that
+      // call has returned and finished writing the frame.
+      if (auto* gate = h.promise().gate) gate->wait_for_ramp();
       return h.promise().continuation;
     }
     void await_resume() noexcept {}
@@ -106,6 +136,7 @@ class [[nodiscard]] Task {
   bool await_ready() const noexcept { return !h_ || h_.done(); }
   std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller) noexcept {
     h_.promise().continuation = caller;
+    h_.promise().gate = detail::current_sync_gate();
     return h_;
   }
   T await_resume() { return h_.promise().take(); }
@@ -153,6 +184,7 @@ class [[nodiscard]] Hop {
   bool await_ready() const noexcept { return false; }
   std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller) noexcept {
     h_.promise().continuation = caller;
+    h_.promise().gate = current_sync_gate();
     return h_;
   }
   T await_resume() { return h_.promise().take(); }
@@ -225,34 +257,37 @@ decltype(auto) worker_await(A&& a) {
 
 struct SyncWaitDriver {
   struct promise_type {
-    std::binary_semaphore* done;
-    // Coroutine parameters are passed to the promise constructor; the first
-    // one is the semaphore to release when the driver finishes.
+    SyncGate* gate;
+    // The first coroutine parameter is the gate the waiter blocks on.
     template <class... Rest>
-    explicit promise_type(std::binary_semaphore& s, Rest&...) noexcept : done(&s) {}
-    SyncWaitDriver get_return_object() noexcept { return {}; }
-    std::suspend_never initial_suspend() noexcept { return {}; }
+    explicit promise_type(SyncGate& g, Rest&...) noexcept : gate(&g) {}
+    auto get_return_object() noexcept -> SyncWaitDriver { return {}; }
+    auto initial_suspend() noexcept -> std::suspend_never { return {}; }
     auto final_suspend() noexcept {
       struct Signal {
-        std::binary_semaphore* s;
-        bool await_ready() noexcept { return false; }
-        void await_suspend(std::coroutine_handle<> h) noexcept {
-          auto* sem = s;
+        SyncGate* gate;
+        auto await_ready() noexcept -> bool { return false; }
+        auto await_suspend(std::coroutine_handle<> h) noexcept -> void {
+          // Copy first: destroy() frees this awaiter along with the frame.
+          // The ramp has already returned (workers wait on ramp_done), so the
+          // frame is not being written on the caller anymore.
+          auto* g = gate;
+          g->ready.store(true, std::memory_order_release);
           h.destroy();
-          sem->release();
+          g->sem.release();
         }
-        void await_resume() noexcept {}
+        auto await_resume() noexcept -> void {}
       };
-      return Signal{done};
+      return Signal{gate};
     }
-    void return_void() noexcept {}
-    void unhandled_exception() noexcept { std::terminate(); }
+    auto return_void() noexcept -> void {}
+    auto unhandled_exception() noexcept -> void { std::terminate(); }
   };
 };
 
 template <class R, class A, class Out>
-SyncWaitDriver sync_wait_run(std::binary_semaphore& done, A& a, std::exception_ptr& err, Out& out) {
-  (void)done;
+auto sync_wait_run(SyncGate& gate, A& a, std::exception_ptr& err, Out& out) -> SyncWaitDriver {
+  (void)gate;
   try {
     if constexpr (std::is_void_v<R>) {
       co_await std::move(a);
@@ -271,11 +306,16 @@ SyncWaitDriver sync_wait_run(std::binary_semaphore& done, A& a, std::exception_p
 template <detail::Awaitable A>
 auto sync_wait(A&& awaitable) -> detail::await_result_t<std::remove_cvref_t<A>> {
   using R = detail::await_result_t<std::remove_cvref_t<A>>;
-  std::binary_semaphore done{0};
+  detail::SyncGate gate;
+  detail::SyncGateInstall install{&gate};
   std::exception_ptr error;
   std::optional<std::conditional_t<std::is_void_v<R>, char, std::remove_reference_t<R>>> result;
-  detail::sync_wait_run<R>(done, awaitable, error, result);
-  done.acquire();
+  detail::sync_wait_run<R>(gate, awaitable, error, result);
+  // The call has returned, so workers may resume and destroy its frame.
+  gate.ramp_done.store(true, std::memory_order_release);
+  gate.ramp_done.notify_all();
+  gate.sem.acquire();
+  (void)gate.ready.load(std::memory_order_acquire);
   if (error) std::rethrow_exception(error);
   if constexpr (!std::is_void_v<R>) return std::move(*result);
 }

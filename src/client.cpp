@@ -263,10 +263,21 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
   bool timer_linked = false;
   h2o_mem_pool_t* pool = nullptr;
   h2o_httpclient_t* client = nullptr;
+  // Strong ref for as long as h2o may still use `this` or `pool`. Perform's
+  // ref can drop when the coroutine resumes. Released with the pool.
+  std::shared_ptr<Attempt> h2o_pin;
+  // True only inside on_connect / on_head / on_body. The attempt timer is not
+  // one of those: h2o will not close the client for us there, so finish()
+  // must cancel. Canceling inside an h2o callback double-closes the socket.
   bool in_callback = false;
   std::atomic<bool> settled{false};
   std::atomic<bool> canceled{false};
-  std::atomic<bool> suspended{false};
+  // Idle until await_suspend stores the handle and exchanges Armed. finish()
+  // exchanges Done only after `outcome` is written. The side that observes the
+  // other resumes (finish saw Armed) or continues inline (await_suspend saw
+  // Done). Doing both resumes a coroutine that is still inside await_suspend.
+  enum class Wake : unsigned char { Idle, Armed, Done };
+  std::atomic<Wake> wake{Wake::Idle};
   Outcome outcome;
   Response response;
   std::coroutine_handle<> handle;
@@ -308,36 +319,61 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
     } else {
       client = nullptr;
     }
-    // h2o still uses this pool until the callback that called finish() returns
-    // to http1client. Freeing it here is a use-after-free in h2o_strdup.
-    // The message runs on a later turn of the loop.
-    if (pool) {
+    // h2o reads client->pool from on_head until it closes the client, and
+    // client->data until the same moment. Free both on a later turn: the
+    // callback that called finish() is still on the stack, and h2o closes
+    // the response only after that callback returns. After cancel() above,
+    // the client is already gone; the same turn is still safe.
+    if (pool || h2o_pin) {
       auto* p = pool;
       pool = nullptr;
+      auto keep = h2o_pin ? h2o_pin : shared_from_this();
       Pin* pin = t_pin;
       if (!pin) {
         std::lock_guard lk(g_mu);
         pin = g_pin;
       }
       if (pin) {
-        post_async(pin, [p] {
-          h2o_mem_clear_pool(p);
-          std::free(p);
+        post_async(pin, [keep, p] {
+          if (p) {
+            h2o_mem_clear_pool(p);
+            std::free(p);
+          }
+          keep->h2o_pin.reset();
         });
       } else {
-        h2o_mem_clear_pool(p);
-        std::free(p);
+        if (p) {
+          h2o_mem_clear_pool(p);
+          std::free(p);
+        }
+        keep->h2o_pin.reset();
       }
     }
-    if (suspended.load(std::memory_order_acquire) && handle) crocket::detail::resume_on_worker(exchange, handle);
+    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed) resume_after_callback();
+  }
+
+  // h2o closes the response only after the callback that called finish()
+  // returns. Resuming on this stack lets the coroutine retry, and drop the
+  // attempt, while that close and a later on_head are still using it. The
+  // message runs on a later turn of the loop.
+  void resume_after_callback() {
+    auto keep = shared_from_this();
+    auto h = handle;
+    auto* ex = exchange;
+    Pin* pin = t_pin;
+    if (!pin) {
+      std::lock_guard lk(g_mu);
+      pin = g_pin;
+    }
+    if (pin) post_async(pin, [keep = std::move(keep), h, ex] { crocket::detail::resume_on_worker(ex, h); });
+    else crocket::detail::resume_on_worker(ex, h);
   }
 
   void start();
 };
 
-// finish() resumes the coroutine on a worker, and that worker drops Perform's
-// shared_ptr before this callback returns. Hold one until the callback ends,
-// so clearing in_callback still touches a live attempt.
+// finish() may resume the coroutine, which drops Perform's shared_ptr. Hold one
+// until this callback returns, so clearing in_callback still touches a live attempt.
 struct CallbackKeep {
   std::shared_ptr<Attempt> kept;
   explicit CallbackKeep(Attempt* raw) : kept(raw->shared_from_this()) { kept->in_callback = true; }
@@ -346,11 +382,12 @@ struct CallbackKeep {
 };
 
 void on_attempt_timeout(h2o_timer_t* timer) {
-  CallbackKeep keep(reinterpret_cast<Attempt::TimerHook*>(timer)->self);
-  auto* attempt = keep.get();
-  attempt->timer_linked = false;
-  if (attempt->canceled.load(std::memory_order_relaxed)) attempt->finish_timeout("request canceled");
-  else attempt->finish_timeout("timeout");
+  // Not an h2o http callback. in_callback stays false so finish() cancels the
+  // client; otherwise the late response calls on_head on a freed pool.
+  auto keep = reinterpret_cast<Attempt::TimerHook*>(timer)->self->shared_from_this();
+  keep->timer_linked = false;
+  if (keep->canceled.load(std::memory_order_relaxed)) keep->finish_timeout("request canceled");
+  else keep->finish_timeout("timeout");
 }
 
 int on_body(h2o_httpclient_t* client, const char* errstr, h2o_header_t*, size_t) {
@@ -440,11 +477,17 @@ h2o_httpclient_head_cb on_connect(h2o_httpclient_t* client, const char* errstr, 
   }
   *url = parsed;
   h2o_headers_t vec{};
+  // h2o_add_header_by_str keeps these pointers. build_request reads them
+  // after add() returns, so the lowercased name cannot be a temporary.
+  // The value is copied as well: h2o does not copy it. Token names such as
+  // user-agent stay in static storage; idempotency-key and x-request-id do not.
   auto add = [&](std::string_view n, std::string_view v) {
     std::string lower(n);
     for (char& c : lower)
       if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    h2o_add_header_by_str(client->pool, &vec, lower.data(), lower.size(), 1, nullptr, v.data(), v.size());
+    auto name = h2o_strdup(client->pool, lower.data(), lower.size());
+    auto value = h2o_strdup(client->pool, v.data(), v.size());
+    h2o_add_header_by_str(client->pool, &vec, name.base, name.len, 1, nullptr, value.base, value.len);
   };
   bool saw_ua = false, saw_id = false, saw_key = false;
   for (auto& [n, v] : attempt->headers) {
@@ -798,6 +841,7 @@ void Attempt::start() {
     return;
   }
   auto ms = connect_budget.count() < 1 ? std::uint64_t{1} : std::uint64_t(connect_budget.count());
+  h2o_pin = shared_from_this();
   h2o_timer_init(&hook.timer, on_attempt_timeout);
   h2o_timer_link(t_pin->evloop, ms, &hook.timer);
   timer_linked = true;
@@ -824,20 +868,38 @@ class Perform {
   explicit Perform(std::shared_ptr<Attempt> attempt) : attempt_(std::move(attempt)) {}
   bool await_ready() const noexcept { return false; }
   bool await_suspend(std::coroutine_handle<> handle) {
-    attempt_->handle = handle;
-    attempt_->exchange = crocket::detail::current_exchange();
-    attempt_->arm_stop();
-    std::lock_guard lk(g_mu);
-    if (!g_pin) {
-      // Not suspended yet: finish() must not also resume the coroutine.
-      attempt_->finish_unavailable("no event loop");
+    auto* attempt = attempt_.get();
+    attempt->handle = handle;
+    attempt->exchange = crocket::detail::current_exchange();
+    attempt->arm_stop();
+    bool posted = false;
+    {
+      std::lock_guard lk(g_mu);
+      if (g_pin) {
+        post_async(g_pin, [kept = attempt_] { kept->start(); });
+        posted = true;
+      }
+    }
+    if (!posted) {
+      // Not armed: finish() publishes the outcome and does not resume.
+      attempt->finish_unavailable("no event loop");
       return false;
     }
-    attempt_->suspended.store(true, std::memory_order_release);
-    post_async(g_pin, [attempt = attempt_] { attempt->start(); });
-    return !attempt_->settled.load();
+    // Armed: finish() resumes after its callback returns. Done: finish()
+    // already published the outcome and did not resume, so this side does,
+    // also after that callback. Returning false here would continue the
+    // coroutine while h2o is still in the callback.
+    auto state = Attempt::Wake::Idle;
+    if (attempt->wake.compare_exchange_strong(state, Attempt::Wake::Armed, std::memory_order_acq_rel,
+                                              std::memory_order_acquire))
+      return true;
+    attempt->resume_after_callback();
+    return true;
   }
-  Outcome await_resume() { return std::move(attempt_->outcome); }
+  Outcome await_resume() {
+    (void)attempt_->wake.load(std::memory_order_acquire);
+    return std::move(attempt_->outcome);
+  }
 
  private:
   std::shared_ptr<Attempt> attempt_;

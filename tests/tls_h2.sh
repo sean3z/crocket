@@ -19,6 +19,18 @@ expect() { # name, expected, actual
 expect_match() { # name, regex, actual
   if [[ "$3" =~ $2 ]]; then pass "$1"; else fail "$1 (no match for /$2/ in '$3')"; fi
 }
+# One IMF-fixdate Date, and no second one. Header names are lowercased first.
+check_date() { # name, then curl args
+  local name=$1
+  shift
+  local h n
+  h=$(curl -sk "$@" -D - -o /dev/null | tr -d '\r' | tr 'A-Z' 'a-z')
+  n=$(printf '%s\n' "$h" | grep -c '^date: ' || true)
+  expect "Date on $name" "1" "$n"
+  expect_match "Date on $name is IMF-fixdate" \
+    'date: (sun|mon|tue|wed|thu|fri|sat), [0-9]{2} (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} gmt' \
+    "$h"
+}
 wait_up() { # url
   for _ in $(seq 1 100); do curl -sk -o /dev/null "$1" && return 0; sleep 0.1; done
   return 1
@@ -92,6 +104,10 @@ for proto in --http2 --http1.1; do
   etag=$(curl -sk $proto -D - -o /dev/null "$BASE/healthz" | tr -d '\r' | sed -n 's/^etag: //p')
   expect "If-None-Match -> 304 with no body" "304 0" \
     "$(curl -sk $proto --max-time 5 -o /dev/null -w '%{http_code} %{size_download}' -H "if-none-match: $etag" "$BASE/healthz")"
+  check_date "200 $proto" $proto "$BASE/healthz"
+  check_date "HEAD $proto" $proto -I "$BASE/version"
+  check_date "404 $proto" $proto "$BASE/api/users/999"
+  check_date "304 $proto" $proto -H "if-none-match: $etag" "$BASE/healthz"
   expect_match "security headers" "x-content-type-options: nosniff" "$(curl -sk $proto -D - -o /dev/null "$BASE/healthz")"
   expect "too many headers -> 431" "431" \
     "$(for i in $(seq 1 110); do echo "x-h$i: v"; done | curl -sk $proto -o /dev/null -w '%{http_code}' -H @- "$BASE/healthz")"

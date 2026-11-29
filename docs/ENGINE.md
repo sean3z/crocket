@@ -182,6 +182,10 @@ HTTP/1.1 uploads are decoded by h2o and accepted.
 
 - Header names are written as given (lowercase); h2o writes its own `Content-Length` and
   `Connection` headers with HTTP/1.1 capitalisation.
+- `date` is an RFC 9110 IMF-fixdate on every response, including errors, 304s,
+  HEAD and static files. The string is h2o's per-event-loop timestamp cache,
+  rebuilt when the second changes. A `date` the handler or a fairing already
+  set is sent unchanged. HTTP/1.1 and HTTP/2 share this send path.
 - `content-length` is set from the body, except for gRPC and for responses with trailers:
   without a length the stream stays open for the trailers. `connection`,
   `transfer-encoding` and `keep-alive` from handlers are dropped.

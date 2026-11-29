@@ -41,6 +41,13 @@ target_link_libraries(crocket_resilience_test PRIVATE crocket)
 add_test(NAME resilience COMMAND crocket_resilience_test)
 set_tests_properties(resilience PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
+# RFC 9110 Date on the wire: 200, errors, 304, HEAD, static files, and a Date
+# the handler set, which must not be duplicated.
+add_executable(crocket_date_test date.cpp)
+target_link_libraries(crocket_date_test PRIVATE crocket)
+add_test(NAME date COMMAND crocket_date_test)
+set_tests_properties(date PROPERTIES TIMEOUT 30)
+
 # Adaptive placement decisions, with durations supplied by the test.
 add_executable(crocket_placement_test placement.cpp)
 target_link_libraries(crocket_placement_test PRIVATE crocket)

@@ -155,6 +155,7 @@ What every crocket application gets without writing it:
 
 - A request id, from a valid `X-Request-Id` or generated, on every response, log line
   and error body.
+- A `Date` header (RFC 9110 IMF-fixdate) on every response, unless the handler set one.
 - One completion log line per request (with `Logger`): id, method, route template,
   status, code, duration and sizes.
 - Metrics by route template (with `Metrics`): counts, durations, in-flight requests,

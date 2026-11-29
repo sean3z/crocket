@@ -334,12 +334,24 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
         std::free(p);
       }
     }
-    // Resume only when await_suspend has published Armed. The coroutine's
-    // continuation, if it is sync_wait, waits until that call has returned
-    // before touching the frame. Resuming here, still inside h2o's callback,
-    // is what keeps the attempt alive for the rest of this callback.
-    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed)
-      crocket::detail::resume_on_worker(exchange, handle);
+    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed) resume_after_callback();
+  }
+
+  // h2o closes the response only after the callback that called finish()
+  // returns. Resuming on this stack lets the coroutine retry, and drop the
+  // attempt, while that close and a later on_head are still using it. The
+  // message runs on a later turn of the loop.
+  void resume_after_callback() {
+    auto keep = shared_from_this();
+    auto h = handle;
+    auto* ex = exchange;
+    Pin* pin = t_pin;
+    if (!pin) {
+      std::lock_guard lk(g_mu);
+      pin = g_pin;
+    }
+    if (pin) post_async(pin, [keep = std::move(keep), h, ex] { crocket::detail::resume_on_worker(ex, h); });
+    else crocket::detail::resume_on_worker(ex, h);
   }
 
   void start();
@@ -850,12 +862,16 @@ class Perform {
       attempt->finish_unavailable("no event loop");
       return false;
     }
-    // Armed: finish() resumes. Done: finish() already published the outcome
-    // and did not resume, so this stack continues. The exchange does not
-    // overwrite Done, or a later finish() would resume as well.
+    // Armed: finish() resumes after its callback returns. Done: finish()
+    // already published the outcome and did not resume, so this side does,
+    // also after that callback. Returning false here would continue the
+    // coroutine while h2o is still in the callback.
     auto state = Attempt::Wake::Idle;
-    return attempt->wake.compare_exchange_strong(state, Attempt::Wake::Armed, std::memory_order_acq_rel,
-                                                 std::memory_order_acquire);
+    if (attempt->wake.compare_exchange_strong(state, Attempt::Wake::Armed, std::memory_order_acq_rel,
+                                              std::memory_order_acquire))
+      return true;
+    attempt->resume_after_callback();
+    return true;
   }
   Outcome await_resume() {
     (void)attempt_->wake.load(std::memory_order_acquire);

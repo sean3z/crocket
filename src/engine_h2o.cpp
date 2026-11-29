@@ -641,6 +641,11 @@ void Loop::respond(Session* s, Response res) {
   req->res.status = status;
   req->res.reason = reason_phrase(status).data();  // string literals
   add_headers(req, &req->res.headers, r.headers, s->meta);
+  // RFC 9110 §6.6.1. h2o_resp_add_date_header reads h2o_get_timestamp, which
+  // keeps one IMF-fixdate on this loop's context and rebuilds it when the
+  // second changes. The header points at that string. HTTP/1.1 and HTTP/2
+  // both send from here. A Date a handler or fairing already set is kept.
+  if (!r.headers.contains("date")) h2o_resp_add_date_header(req);
   if (trailers) add_headers(req, &req->res.trailers, r.trailers, s->meta);
   // Without a length the stream stays open for the trailers (and gRPC always
   // sends them). HEAD reports the GET body's length and sends no body. A static

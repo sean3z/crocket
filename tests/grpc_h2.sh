@@ -59,6 +59,10 @@ echo "[plaintext h2, prior knowledge]"
 call "$H2C" SayHello "$WORK/ada.bin" --http2-prior-knowledge
 expect "HTTP status is 200" "200" "$(head -n1 "$WORK/h.txt" | cut -d' ' -f2)"
 expect "content-type" "application/grpc" "$(header content-type)"
+expect "one Date header" "1" "$(grep -ci '^date:' "$WORK/h.txt" || true)"
+expect_match "Date is IMF-fixdate" \
+  '[Dd]ate: (Sun|Mon|Tue|Wed|Thu|Fri|Sat), [0-9]{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT' \
+  "$(cat "$WORK/h.txt")"
 expect "grpc-status 0 in the trailers" "0" "$(header grpc-status)"
 expect_match "reply message" "Hello, Ada!" "$(tr -d '\0' <"$WORK/b")"
 expect "no content-length" "" "$(header content-length)"

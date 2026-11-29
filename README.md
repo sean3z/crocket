@@ -1291,6 +1291,9 @@ What you get:
 - **Built-in routes:** `GET /healthz` and `GET /readyz` (see [Health checks](#health-checks)).
 - **Request ids:** an `x-request-id` on every response, honoring the client's value
   when valid.
+- **`Date`:** an IMF-fixdate `date` on every response (RFC 9110), unless the
+  handler set one. The value is cached per event loop and refreshed at most
+  once a second.
 - **Graceful shutdown on SIGINT/SIGTERM:** stop accepting, drain in-flight requests,
   run `on_shutdown`, then destroy managed state.
 - **Certificate rotation without a restart:** with TLS on, crocket loads the certificate
@@ -2399,8 +2402,8 @@ loop per physical core, the same listeners, h2c with prior knowledge) and a hand
 answers from constants with only a `content-type` header. It covers the `plaintext`,
 `json`, `orders` and `router` scenarios and their `_async` twins, over HTTP/1.1 and h2c.
 The last column, crocket's CPU per request minus h2o's, is what crocket adds to a request:
-routing, extractors, JSON, fairings, and the headers it sends by default (`x-request-id`,
-an ETag and `Shield`'s four).
+routing, extractors, JSON, fairings, and the headers it sends by default (`date`,
+`x-request-id`, an ETag and `Shield`'s four).
 
 ### Fuzzing
 
@@ -2462,7 +2465,7 @@ promote it into the corpus yourself. A crash is a vulnerability: report it as
 | `async` | `Task<T>` handlers in-process: suspension and resumption, request context after a resume, the hop back from a foreign library's thread, `callback<T>()` (later, now, twice, abandoned), exceptions after a resume, async gRPC methods, and 200 concurrent sleeping handlers. |
 | `compile_fail.*` | Programs that must not compile. Covers acceptance item 5, where the `{age}` vs `years` diagnostic must name both identifiers, plus other misuses and a control file that must compile. |
 | `consumer` | `tests/consumer`, a small application that adds crocket with FetchContent, builds with only `crocket::crocket` linked (no C++ standard of its own), and serves one request. It also fails if crocket's targets or h2o's options leak into the application's cache. The same project, driven by `find_package` after `cmake --install`, is [`.github/workflows/consumer.yml`](.github/workflows/consumer.yml). |
-| `tls_h2` | Real sockets, self-signed TLS, ALPN h2 and http/1.1, and the handler suite over both, including custom headers, `X-Request-Id`, CORS preflight, 431 for oversized headers and too many headers, a 304 for a matching `If-None-Match`, security headers, 20 async handlers sharing 2 workers, and a deadline waking a sleeping task, requests queued past their deadline never running their handler, and `crocket_workers_stuck` for handlers that ignore the deadline. Also adaptive placement on the socket: a plain route starts on workers, and a `Pool` route stays there. Promotion, a single slow sample, and demotion are `placement`, which feeds the durations in, because a shared runner cannot promise 1,000 wall-clock samples under 100 µs. Also h2 bodies larger than the flow-control window, chunked uploads, a 413 that keeps the h1 connection, a handler longer than the h2 idle timeout, TLS certificate reload (a replaced file, a broken one, SIGHUP, a request in flight across it), connection limits (waiting at `max_connections`, closed past `max_connections_per_ip`), `http2_max_streams` in SETTINGS, `max_body_memory`, and graceful drain (acceptance item 7). Needs `openssl` and a curl built with HTTP/2. Uses ports 18443 and 8000. |
+| `tls_h2` | Real sockets, self-signed TLS, ALPN h2 and http/1.1, and the handler suite over both, including custom headers, `Date`, `X-Request-Id`, CORS preflight, 431 for oversized headers and too many headers, a 304 for a matching `If-None-Match`, security headers, 20 async handlers sharing 2 workers, and a deadline waking a sleeping task, requests queued past their deadline never running their handler, and `crocket_workers_stuck` for handlers that ignore the deadline. Also adaptive placement on the socket: a plain route starts on workers, and a `Pool` route stays there. Promotion, a single slow sample, and demotion are `placement`, which feeds the durations in, because a shared runner cannot promise 1,000 wall-clock samples under 100 µs. Also h2 bodies larger than the flow-control window, chunked uploads, a 413 that keeps the h1 connection, a handler longer than the h2 idle timeout, TLS certificate reload (a replaced file, a broken one, SIGHUP, a request in flight across it), connection limits (waiting at `max_connections`, closed past `max_connections_per_ip`), `http2_max_streams` in SETTINGS, `max_body_memory`, and graceful drain (acceptance item 7). Needs `openssl` and a curl built with HTTP/2. Uses ports 18443 and 8000. |
 | `grpc` | Protobuf encoding byte for byte, decode errors, unary calls, status mapping, the generated `.proto` and mount validation, in-process. |
 | `openapi` | The OpenAPI document for an API using every parameter, body and return type, checked piece by piece (schemas for every member kind and annotation, variants, recursion, name clashes, every `$ref` resolving), and served by the `OpenApi` fairing with its docs page. |
 | `db` | `crocket::db` against a real Postgres: table names, the generated SQL, insert, find, update, erase, every filter, the escape hatch, 409 on a unique violation, a `table_name` override, and `Db&` in handlers with its log fields, metrics and `/readyz`. Needs `CROCKET_TEST_DATABASE_URL`; skipped without it. |

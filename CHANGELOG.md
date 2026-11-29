@@ -17,6 +17,11 @@ The release job attaches the SBOM files when a GitHub Release for the tag
 already exists.
 
 ### Fixed
+- **`Date` response header.** Every response now sends an RFC 9110 IMF-fixdate
+  `Date`, including errors, 304s, HEAD and static files. The string is h2o's
+  per-event-loop timestamp cache, refreshed at most once a second. A `Date` the
+  handler or a fairing already set is left as it is
+  ([#78](https://github.com/sean3z/crocket/pull/78)).
 - **Release job.** Creating the GitHub Release creates the version tag, so
   the job can start after that release already exists. It used to fail at
   `gh release create` with "a release with the same tag name already exists"

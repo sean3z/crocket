@@ -263,6 +263,12 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
   bool timer_linked = false;
   h2o_mem_pool_t* pool = nullptr;
   h2o_httpclient_t* client = nullptr;
+  // Strong ref for as long as h2o may still use `this` or `pool`. Perform's
+  // ref can drop when the coroutine resumes. Released with the pool.
+  std::shared_ptr<Attempt> h2o_pin;
+  // True only inside on_connect / on_head / on_body. The attempt timer is not
+  // one of those: h2o will not close the client for us there, so finish()
+  // must cancel. Canceling inside an h2o callback double-closes the socket.
   bool in_callback = false;
   std::atomic<bool> settled{false};
   std::atomic<bool> canceled{false};
@@ -313,25 +319,34 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
     } else {
       client = nullptr;
     }
-    // h2o still uses this pool until the callback that called finish() returns
-    // to http1client. Freeing it here is a use-after-free in h2o_strdup.
-    // The message runs on a later turn of the loop.
-    if (pool) {
+    // h2o reads client->pool from on_head until it closes the client, and
+    // client->data until the same moment. Free both on a later turn: the
+    // callback that called finish() is still on the stack, and h2o closes
+    // the response only after that callback returns. After cancel() above,
+    // the client is already gone; the same turn is still safe.
+    if (pool || h2o_pin) {
       auto* p = pool;
       pool = nullptr;
+      auto keep = h2o_pin ? h2o_pin : shared_from_this();
       Pin* pin = t_pin;
       if (!pin) {
         std::lock_guard lk(g_mu);
         pin = g_pin;
       }
       if (pin) {
-        post_async(pin, [p] {
-          h2o_mem_clear_pool(p);
-          std::free(p);
+        post_async(pin, [keep, p] {
+          if (p) {
+            h2o_mem_clear_pool(p);
+            std::free(p);
+          }
+          keep->h2o_pin.reset();
         });
       } else {
-        h2o_mem_clear_pool(p);
-        std::free(p);
+        if (p) {
+          h2o_mem_clear_pool(p);
+          std::free(p);
+        }
+        keep->h2o_pin.reset();
       }
     }
     if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed) resume_after_callback();
@@ -367,11 +382,12 @@ struct CallbackKeep {
 };
 
 void on_attempt_timeout(h2o_timer_t* timer) {
-  CallbackKeep keep(reinterpret_cast<Attempt::TimerHook*>(timer)->self);
-  auto* attempt = keep.get();
-  attempt->timer_linked = false;
-  if (attempt->canceled.load(std::memory_order_relaxed)) attempt->finish_timeout("request canceled");
-  else attempt->finish_timeout("timeout");
+  // Not an h2o http callback. in_callback stays false so finish() cancels the
+  // client; otherwise the late response calls on_head on a freed pool.
+  auto keep = reinterpret_cast<Attempt::TimerHook*>(timer)->self->shared_from_this();
+  keep->timer_linked = false;
+  if (keep->canceled.load(std::memory_order_relaxed)) keep->finish_timeout("request canceled");
+  else keep->finish_timeout("timeout");
 }
 
 int on_body(h2o_httpclient_t* client, const char* errstr, h2o_header_t*, size_t) {
@@ -461,11 +477,17 @@ h2o_httpclient_head_cb on_connect(h2o_httpclient_t* client, const char* errstr, 
   }
   *url = parsed;
   h2o_headers_t vec{};
+  // h2o_add_header_by_str keeps these pointers. build_request reads them
+  // after add() returns, so the lowercased name cannot be a temporary.
+  // The value is copied as well: h2o does not copy it. Token names such as
+  // user-agent stay in static storage; idempotency-key and x-request-id do not.
   auto add = [&](std::string_view n, std::string_view v) {
     std::string lower(n);
     for (char& c : lower)
       if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    h2o_add_header_by_str(client->pool, &vec, lower.data(), lower.size(), 1, nullptr, v.data(), v.size());
+    auto name = h2o_strdup(client->pool, lower.data(), lower.size());
+    auto value = h2o_strdup(client->pool, v.data(), v.size());
+    h2o_add_header_by_str(client->pool, &vec, name.base, name.len, 1, nullptr, value.base, value.len);
   };
   bool saw_ua = false, saw_id = false, saw_key = false;
   for (auto& [n, v] : attempt->headers) {
@@ -819,6 +841,7 @@ void Attempt::start() {
     return;
   }
   auto ms = connect_budget.count() < 1 ? std::uint64_t{1} : std::uint64_t(connect_budget.count());
+  h2o_pin = shared_from_this();
   h2o_timer_init(&hook.timer, on_attempt_timeout);
   h2o_timer_link(t_pin->evloop, ms, &hook.timer);
   timer_linked = true;

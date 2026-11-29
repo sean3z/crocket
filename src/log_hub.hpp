@@ -92,7 +92,14 @@ class Hub {
   bool behind() const { return pending() >= opts_.buffer / 4; }  // the writer skips its pause
   Shard& shard();  // this thread's
   void start_writer();
-  [[nodiscard]] std::uint64_t pending() const { return queued_.load() - written_.load(); }
+  // queued_ and written_ move on their own. Loading an older queued_ and a
+  // newer written_ wraps the subtraction, the buffer looks full, and a line
+  // is dropped while there is room.
+  [[nodiscard]] auto pending() const noexcept -> std::uint64_t {
+    auto queued = queued_.load();
+    auto written = written_.load();
+    return queued > written ? queued - written : 0;
+  }
 
   const std::uint64_t id_;  // never reused, unlike an address (per-thread shard caches)
   std::mutex mu_;           // the shard list, the writer's sleep, and the waits below

@@ -22,6 +22,7 @@
 
 #include "engine.hpp"
 #include "cpus.hpp"
+#include "identity.hpp"
 #include "crocket/grpc.hpp"
 
 #include <h2o.h>
@@ -196,6 +197,10 @@ class Engine final : public Executor {
   /// A bound socket on the port: listening, or with `probe` only bound (to
   /// check that nobody else holds the port).
   int open_listener(std::uint16_t port, bool reuse_port, bool probe = false);
+  /// One h2o configuration. `trusted_peer` is the long-idle context: its HTTP/1
+  /// read gap matches `idle`, because h2o arms that gap while a keep-alive
+  /// connection waits for the next request. Ordinary peers keep h2o's 5 s gap.
+  auto init_config(h2o_globalconf_t& config, std::uint64_t idle, bool trusted_peer) -> void;
 
   // --- worker side ---------------------------------------------------------------
   void start_workers(unsigned n);
@@ -215,6 +220,8 @@ class Engine final : public Executor {
   const Config& cfg_;
 
   h2o_globalconf_t config_{};
+  h2o_globalconf_t config_trusted_{};
+  bool trusted_conf_ = false;  // config_trusted_ was initialized (proxy.trusted is set)
   SSL_CTX* ssl_ = nullptr;  // the current one; each loop holds a reference of its own
   bool tls_ = false;
   TlsFiles tls_files_{};
@@ -243,8 +250,8 @@ class Engine final : public Executor {
   std::atomic<unsigned> paused_loops_{0};
   std::mutex ip_m_;
   std::unordered_map<std::string, unsigned> per_ip_;  // only with max_connections_per_ip
-  /// Disposing an h2o context touches the shared proxy socket pool. Loops
-  /// finish on their own threads and dispose one at a time.
+  /// Disposing an h2o context unregisters that configuration's proxy socket-pool
+  /// timer. Every loop shares each pool's one timer, so loops dispose one at a time.
   std::mutex dispose_m_;
 
   // Shutdown, in phases the loops and run() take in turn.
@@ -252,10 +259,10 @@ class Engine final : public Executor {
   std::atomic<bool> workers_stopped_{false};
 };
 
-/// One event loop: an h2o context, its own listening socket (SO_REUSEPORT
-/// spreads connections across loops), and every request on its connections.
-/// Everything here runs on the loop's thread, except the completion messages
-/// workers post to it.
+/// One event loop: an h2o context (and a second one for proxy.trusted peers,
+/// when any are configured), its own listening socket (SO_REUSEPORT spreads
+/// connections across loops), and every request on its connections. Everything
+/// here runs on the loop's thread, except the completion messages workers post to it.
 class Loop final : public Executor {
  public:
   Loop(Engine& e, int listen_fd);
@@ -321,6 +328,8 @@ class Loop final : public Executor {
   void on_completions(h2o_linklist_t* messages);
   void complete(std::uint64_t txn, Response&& res);
   void on_accept(h2o_socket_t* listener, const char* err);
+  /// The peer is in proxy.trusted, so the connection takes the long-idle context.
+  [[nodiscard]] auto from_trusted_peer(h2o_socket_t* sock) const -> bool;
   void forget(Session* s);
   /// Records how late the lag tick fired (crocket_event_loop_lag_seconds) and links the next.
   void on_lag_tick();
@@ -335,8 +344,11 @@ class Loop final : public Executor {
     if (!h2o_timer_is_linked(&s->kick.timer)) h2o_timer_link(ctx_.loop, 0, &s->kick.timer);
   }
   [[nodiscard]] std::size_t open_connections() const {
-    auto& n = ctx_._conns.num_conns;
-    return n.idle + n.active + n.shutdown;
+    auto count = [](const h2o_context_t& ctx) {
+      auto& n = ctx._conns.num_conns;
+      return n.idle + n.active + n.shutdown;
+    };
+    return count(ctx_) + (trusted_ ? count(trusted_ctx_) : 0);
   }
 
   Engine& e_;
@@ -346,6 +358,9 @@ class Loop final : public Executor {
 
   h2o_context_t ctx_{};
   h2o_accept_ctx_t accept_ctx_{};
+  h2o_context_t trusted_ctx_{};
+  h2o_accept_ctx_t trusted_accept_{};
+  bool trusted_ = false;  // trusted_ctx_ is initialized
   h2o_socket_t* listener_ = nullptr;
   h2o_socket_t* wake_ = nullptr;
   int wake_fd_ = -1;
@@ -742,8 +757,15 @@ void Loop::on_accept(h2o_socket_t* listener, const char* err) {
       sock->on_close.cb = on_connection_close;
       sock->on_close.data = &e_;
     }
-    h2o_accept(&accept_ctx_, sock);
+    // Chosen before the protocol: h2o reads the idle timeout from the context,
+    // and an h2 upgrade (prior knowledge) stays on the context that accepted.
+    h2o_accept(from_trusted_peer(sock) ? &trusted_accept_ : &accept_ctx_, sock);
   }
+}
+
+auto Loop::from_trusted_peer(h2o_socket_t* sock) const -> bool {
+  if (!trusted_) return false;
+  return address_trusted(app_.core().trusted_proxies, peer_key(sock));
 }
 
 void Loop::pause_accepting() {
@@ -962,11 +984,25 @@ int Engine::open_listener(std::uint16_t listen_port, bool reuse_port, bool probe
 
 Loop::Loop(Engine& e, int listen_fd) : e_(e), app_(e.app_), opts_(e.opts_), cfg_(e.cfg_) {
   wake_fd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-  h2o_context_init(&ctx_, h2o_evloop_create(), &e_.config_);
+  h2o_evloop_t* loop = h2o_evloop_create();
+  h2o_context_init(&ctx_, loop, &e_.config_);
   accept_ctx_.ctx = &ctx_;
   accept_ctx_.hosts = e_.config_.hosts;
   accept_ctx_.ssl_ctx = e_.ssl_;
   if (e_.ssl_) SSL_CTX_up_ref(e_.ssl_);  // dropped in ~Loop, or for a reloaded one (use_tls)
+  // A second context on this loop, only when some peer is trusted. h2o's idle
+  // timers are read from the context's configuration each time they are armed,
+  // so the long timeout has to live on its own configuration.
+  if (e_.trusted_conf_) {
+    h2o_context_init(&trusted_ctx_, loop, &e_.config_trusted_);
+    trusted_accept_.ctx = &trusted_ctx_;
+    trusted_accept_.hosts = e_.config_trusted_.hosts;
+    trusted_ = true;
+    if (e_.ssl_) {
+      SSL_CTX_up_ref(e_.ssl_);
+      trusted_accept_.ssl_ctx = e_.ssl_;
+    }
+  }
   done_rx_.loop = this;
   h2o_multithread_register_receiver(ctx_.queue, &done_rx_.rx, on_completions_cb);
   jobs_rx_.loop = this;
@@ -984,17 +1020,23 @@ Loop::~Loop() {
   // (or dropping its TLS context) is not safe, so it is left to exit.
   if (!disposed_ && !cleaned_up_) return;
   if (accept_ctx_.ssl_ctx) SSL_CTX_free(accept_ctx_.ssl_ctx);
+  if (trusted_accept_.ssl_ctx) SSL_CTX_free(trusted_accept_.ssl_ctx);
   if (disposed_) return;
   h2o_multithread_unregister_receiver(ctx_.queue, &done_rx_.rx);
   h2o_multithread_unregister_receiver(ctx_.queue, &jobs_rx_.rx);
   h2o_evloop_t* loop = ctx_.loop;
   h2o_context_dispose(&ctx_);
+  if (trusted_) h2o_context_dispose(&trusted_ctx_);
   h2o_evloop_destroy(loop);
 }
 
 void Loop::use_tls(SSL_CTX* fresh) {
   SSL_CTX* old = std::exchange(accept_ctx_.ssl_ctx, fresh);
   if (old) SSL_CTX_free(old);
+  if (!trusted_) return;
+  SSL_CTX_up_ref(fresh);
+  SSL_CTX* told = std::exchange(trusted_accept_.ssl_ctx, fresh);
+  if (told) SSL_CTX_free(told);
 }
 
 void Loop::link_lag_tick() {
@@ -1028,6 +1070,7 @@ void Loop::serve() {
   h2o_socket_close(listener_);  // new connections are refused from here on
   listener_ = nullptr;
   h2o_context_request_shutdown(&ctx_);  // GOAWAY on h2; idle h1 connections close
+  if (trusted_) h2o_context_request_shutdown(&trusted_ctx_);
   auto drain_until = Clock::now() + cfg_.timeouts.drain;
   while ((!live_.empty() || e_.outstanding_.load() > 0) && Clock::now() < drain_until) h2o_evloop_run(ctx_.loop, 50);
   drained_ = live_.empty() && e_.outstanding_.load() == 0;
@@ -1042,6 +1085,7 @@ void Loop::serve() {
   auto close_until = Clock::now() + 1s;
   do {
     h2o_context_close_idle_connections(&ctx_, SIZE_MAX, 0);
+    if (trusted_) h2o_context_close_idle_connections(&trusted_ctx_, SIZE_MAX, 0);
     h2o_evloop_run(ctx_.loop, 10);
   } while (open_connections() > 0 && Clock::now() < close_until);
   h2o_socket_read_stop(wake_);
@@ -1063,6 +1107,7 @@ void Loop::serve() {
     h2o_multithread_unregister_receiver(ctx_.queue, &jobs_rx_.rx);
     h2o_evloop_t* loop = ctx_.loop;
     h2o_context_dispose(&ctx_);  // closes the queue socket on this thread
+    if (trusted_) h2o_context_dispose(&trusted_ctx_);
     h2o_evloop_destroy(loop);
     ctx_.loop = nullptr;
     disposed_ = true;
@@ -1074,29 +1119,50 @@ void Loop::serve() {
 
 // ---- the engine ------------------------------------------------------------------------
 
-int Engine::run() {
-  bool tls = !opts_.tls_cert.empty() && !opts_.tls_key.empty();
-
-  h2o_config_init(&config_);
-  config_.server_name = h2o_iovec_init(H2O_STRLIT(""));  // no Server header
+auto Engine::init_config(h2o_globalconf_t& config, std::uint64_t idle, bool trusted_peer) -> void {
+  h2o_config_init(&config);
+  config.server_name = h2o_iovec_init(H2O_STRLIT(""));  // no Server header
   // crocket enforces max_body_bytes itself, so that the 413 carries its error body.
-  config_.max_request_entity_size = SIZE_MAX;
+  config.max_request_entity_size = SIZE_MAX;
   // Plain-text HTTP/2 (prior knowledge or Upgrade: h2c) only when asked for.
-  config_.http1.upgrade_to_http2 = opts_.h2_prior_knowledge ? 1 : 0;
-  config_.http2.max_streams = std::max(1u, cfg_.limits.http2_max_streams);  // advertised in SETTINGS
-  config_.http2.max_concurrent_requests_per_connection = config_.http2.max_streams;
+  config.http1.upgrade_to_http2 = opts_.h2_prior_knowledge ? 1 : 0;
+  config.http1.req_timeout = idle;
+  // h2o arms req_io_timeout while waiting for the next HTTP/1 request, so the
+  // 5 s default would close a trusted keep-alive connection before idle_trusted.
+  // Ordinary peers keep that 5 s gap: it is the slow-client limit, and a silent
+  // HTTP/1 connection ends at whichever of it and `idle` is shorter.
+  if (trusted_peer) config.http1.req_io_timeout = idle;
+  config.http2.max_streams = std::max(1u, cfg_.limits.http2_max_streams);  // advertised in SETTINGS
+  config.http2.max_concurrent_requests_per_connection = config.http2.max_streams;
   // After GOAWAY, connections still open when the drain ends are closed.
-  config_.http2.graceful_shutdown_timeout = std::uint64_t(std::max<std::int64_t>(1, cfg_.timeouts.drain.count()));
-  h2o_hostconf_t* host = h2o_config_register_host(&config_, h2o_iovec_init(H2O_STRLIT("default")), 65535);
+  config.http2.graceful_shutdown_timeout = std::uint64_t(std::max<std::int64_t>(1, cfg_.timeouts.drain.count()));
+  config.http2.idle_timeout = idle;
+  config.http3.idle_timeout = idle;  // no QUIC listener today; the value is ready if one is added
+  h2o_hostconf_t* host = h2o_config_register_host(&config, h2o_iovec_init(H2O_STRLIT("default")), 65535);
   h2o_pathconf_t* path = h2o_config_register_path(host, "/", 0);
   auto* handler = h2o_create_handler(path, sizeof(h2o_handler_t));
   handler->on_req = on_req_cb;
   handler->supports_request_streaming = 1;  // see on_req: crocket reads the body itself
+}
+
+int Engine::run() {
+  bool tls = !opts_.tls_cert.empty() && !opts_.tls_key.empty();
+
+  auto ms = [](std::chrono::milliseconds d) -> std::uint64_t {
+    auto n = d.count();
+    return n < 1 ? std::uint64_t(1) : std::uint64_t(n);
+  };
+  init_config(config_, ms(cfg_.timeouts.idle), false);
+  if (!app_.core().trusted_proxies.empty()) {
+    init_config(config_trusted_, ms(cfg_.timeouts.idle_trusted), true);
+    trusted_conf_ = true;
+  }
 
   auto fail = [&](std::vector<int> fds) {
     for (int fd : fds) ::close(fd);
     if (ssl_) SSL_CTX_free(ssl_);
     h2o_config_dispose(&config_);
+    if (trusted_conf_) h2o_config_dispose(&config_trusted_);
     shut_down(app_);
     return 1;
   };
@@ -1224,7 +1290,10 @@ int Engine::run() {
   sigaction(SIGPIPE, &old_pipe, nullptr);
   bool all_clean = std::ranges::all_of(loops_, [](auto& l) { return l->cleaned_up(); });
   loops_.clear();  // a loop with connections still open is left as it is (see ~Loop)
-  if (all_clean) h2o_config_dispose(&config_);
+  if (all_clean) {
+    h2o_config_dispose(&config_);
+    if (trusted_conf_) h2o_config_dispose(&config_trusted_);
+  }
   if (ssl_) SSL_CTX_free(ssl_);
 
   shut_down(app_);

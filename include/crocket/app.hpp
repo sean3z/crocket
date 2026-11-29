@@ -83,6 +83,14 @@ struct LimitsConfig {
 struct TimeoutsConfig {
   std::chrono::milliseconds request{30'000};  // 504 deadline.exceeded
   std::chrono::milliseconds drain{10'000};    // graceful shutdown budget
+  /// Idle connection whose peer is not in proxy.trusted: HTTP/1.1 keep-alive
+  /// and HTTP/2. A request in progress is not cut short by it.
+  std::chrono::milliseconds idle{10'000};
+  /// Idle connection whose peer is in proxy.trusted. Longer than a load
+  /// balancer's own idle timeout (AWS ALB 60 s, GCP 600 s) so the balancer
+  /// closes first. If this server closed first, the balancer can reuse the
+  /// connection while that close is in flight and the client gets a 502.
+  std::chrono::milliseconds idle_trusted{620'000};
 };
 
 /// Who is in front of the server, and which host names it answers to.

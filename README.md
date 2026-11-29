@@ -1258,8 +1258,10 @@ Everything about configuring a server: `Config`, the dev profile, proxies and th
 
 ```cpp
 Config cfg = Config::from_env();      // CROCKET_PROFILE, CROCKET_PORT, ... (see below)
-cfg.timeouts.request     = 10s;       // 504 deadline.exceeded
-cfg.timeouts.drain       = 5s;        // graceful shutdown budget
+cfg.timeouts.request      = 10s;      // 504 deadline.exceeded
+cfg.timeouts.drain        = 5s;       // graceful shutdown budget
+cfg.timeouts.idle         = 10s;      // idle connection, not from proxy.trusted
+cfg.timeouts.idle_trusted = 620s;     // idle connection from proxy.trusted
 cfg.limits.max_body_bytes = 1 << 20;  // 413 body.too_large
 cfg.limits.max_in_flight = 1024;      // 503 server.busy
 cfg.debug_routes         = true;      // GET /__routes lists every route
@@ -1326,8 +1328,9 @@ Every resource a client can make the server hold has a bound. The defaults follo
 | `limits.etag_max_bytes` | 1 MiB | Bodies longer than this get no automatic ETag (hashing is about a microsecond per 10 KiB); set one yourself, or 0 for none |
 | `limits.max_in_flight` | 1024 | 503 `server.busy` |
 | `timeouts.request` | 30 s | 504 `deadline.exceeded` |
-| Request headers, from h2o | 10 s to arrive, 5 s between reads | The connection is closed |
-| An idle HTTP/2 connection, from h2o | 10 s | Closed with GOAWAY |
+| `timeouts.idle` | 10 s | Idle HTTP/2 connection, and the time HTTP/1.1 allows a request to arrive, when the peer is not in `proxy.trusted`. A request in progress is not cut off. A silent HTTP/1.1 connection also ends after 5 s with no bytes, so it closes at the shorter of the two |
+| `timeouts.idle_trusted` | 620 s | The same, for a peer in `proxy.trusted`, including that 5 s gap, so a load balancer's idle timeout fires first |
+| A request arriving slowly | 5 s between reads | An ordinary connection is closed. A peer in `proxy.trusted` uses `timeouts.idle_trusted` for this gap |
 
 `Metrics` reports `crocket_connections`, `crocket_connections_per_ip_closed_total` and
 `crocket_request_body_bytes` (bodies held now). The threading model is in
@@ -1380,6 +1383,15 @@ auto whoami(Client client) -> std::string { return client.addr + " " + std::stri
   own address and scheme, whatever headers it sends. Behind a chain of trusted proxies,
   the client is the first address that no trusted proxy is behind, so a value the
   client wrote into `X-Forwarded-For` itself is never picked.
+- **Idle timeout follows the peer.** A connection from anyone else closes after
+  `timeouts.idle` (10 seconds; a silent HTTP/1.1 connection also ends after 5 seconds
+  with no bytes). A connection from `proxy.trusted` stays up for
+  `timeouts.idle_trusted` (620 seconds). 620 seconds is just past GCP's 600 second
+  idle timeout and well past an AWS ALB's 60, so the load balancer is the side that
+  closes. If crocket closed first, the balancer can send the next request on that
+  connection while the close is still in flight, and the client gets a 502. Setting
+  `proxy.trusted` is all most deployments need. A request that is running is not cut
+  off by either timeout.
 - **Only the configured header is read.** Set `proxy.header` to the one your proxies
   write. The other is ignored, so a client cannot supply it.
 - **`allowed_hosts`** lists the host names the server answers to. Any other `Host`
@@ -1426,6 +1438,8 @@ booleans are `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; lists are comma-
 | `CROCKET_ETAG_MAX_BYTES` | `limits.etag_max_bytes` | `1M` |
 | `CROCKET_REQUEST_TIMEOUT` | `timeouts.request` | `30s` (an hour in dev) |
 | `CROCKET_DRAIN_TIMEOUT` | `timeouts.drain` | `10s` (`1s` in dev) |
+| `CROCKET_IDLE_TIMEOUT` | `timeouts.idle` | `10s` |
+| `CROCKET_IDLE_TRUSTED_TIMEOUT` | `timeouts.idle_trusted` | `620s` |
 | `CROCKET_TRUSTED_PROXIES` | `proxy.trusted` | none |
 | `CROCKET_PROXY_HEADER` | `proxy.header`: `x-forwarded-for` or `forwarded` | `x-forwarded-for` |
 | `CROCKET_ALLOWED_HOSTS` | `proxy.allowed_hosts` | any host |
@@ -2472,6 +2486,7 @@ promote it into the corpus yourself. A crash is a vulnerability: report it as
 | `client` | `crocket::client`: retry and breaker decisions, designated-initializer call shapes, a localhost GET/POST (retries, `Idempotency-Key`, `Retry-After`, budget, circuit open, timeout), deadline and `x-request-id` propagation from a handler, and the client metrics. `client_not_in_core` checks those strings are absent from `crocket_hello`. |
 | `fuzz.*` | Each [fuzz target](#fuzzing): its corpus, then two seconds of mutations. |
 | `grpc_h2` | `crocket_grpc` over real sockets, driven by curl: h2 with prior knowledge and over TLS, trailers, trailers-only errors, custom metadata, HTTP/1.1 on the h2 port, and 300 KB requests and replies with and without `Content-Length`. Uses ports 18551 and 18552. |
+| `idle` | Real sockets. An idle connection from an untrusted peer closes at `timeouts.idle`; one from a `proxy.trusted` address stays open past it and takes another request. Covers HTTP/1.1 keep-alive and HTTP/2 prior knowledge, and a handler longer than the short idle timeout. |
 
 ## Roadmap
 

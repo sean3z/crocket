@@ -305,6 +305,9 @@ class Exchange {
   Executor* loop;
   bool reroute = false;  // routing found a handler that may block: route again on a worker
   bool loop_hold_reported = false;  // a promoted plain function ran here: its demotion says it all
+  // The handler coroutine's frame is still being written until run_routes
+  // returns. A worker must not resume that frame before then.
+  SyncGate ramp;
 
   /// The async handler finished filling `res`. Completes the request, unless
   /// the pipeline has not yet seen it suspend (it completes it then).

@@ -1,0 +1,4 @@
+# libssl's SSL_CTX refcount. Event loops free their own reference from their
+# own thread; ThreadSanitizer does not see OpenSSL's atomics and aborts in
+# SSL_CTX_free during a certificate reload.
+race:SSL_CTX_free

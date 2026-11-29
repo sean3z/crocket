@@ -809,7 +809,27 @@ void Crocket::run(detail::Exchange* ex) {
       break;
     }
   }
-  bool suspended = !finished && run_routes(req, res);
+  // Install the request's ramp gate before the handler starts, and publish
+  // ramp_done when this call returns. drive()'s frame is still being written
+  // until then; a worker that finishes the handler must not resume it yet.
+  struct Ramp {
+    detail::SyncGate& gate;
+    detail::SyncGateInstall installed;
+    explicit Ramp(detail::SyncGate& g) : gate(g), installed(&g) {
+      gate.owner = std::this_thread::get_id();
+      gate.ramp_done.store(false, std::memory_order_relaxed);
+    }
+    ~Ramp() {
+      gate.ramp_done.store(true, std::memory_order_release);
+      gate.ramp_done.notify_all();
+    }
+    Ramp(const Ramp&) = delete;
+  };
+  bool suspended = false;
+  {
+    Ramp ramp(ex->ramp);
+    suspended = !finished && run_routes(req, res);
+  }
   if (!suspended && !finished) warn_if_late(req);
   if (hold) {  // reported now, while the request is certainly alive
     hold->handler = req.handler;
@@ -831,7 +851,12 @@ void Crocket::run(detail::Exchange* ex) {
         return;
       }
       detail::note_worker_deadline(ex->req.deadline.at);
-      if (run_routes(ex->req, ex->res)) return;  // its async handler finishes it
+      bool async = false;
+      {
+        Ramp ramp(ex->ramp);
+        async = run_routes(ex->req, ex->res);
+      }
+      if (async) return;  // its async handler finishes it
       warn_if_late(ex->req);
       ex->handler_done();
     });

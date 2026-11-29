@@ -30,6 +30,8 @@ already exists.
   copied into the request pool. A timeout was treated as an h2o callback
   and did not cancel the client, so that pool was freed while h2o was still
   parsing the response. The attempt holds itself until the pool is released.
+  An async handler's frame stays unpublished until `run_routes` returns, so a
+  worker cannot resume it while that call is still writing the frame.
   Each event loop stores whether it drained with release,
   and shutdown acquire-loads that flag after the drain latch
   ([#80](https://github.com/sean3z/crocket/pull/80)).

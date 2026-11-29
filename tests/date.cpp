@@ -213,8 +213,8 @@ auto exchange(std::uint16_t port, std::string request) -> Raw {
   return raw;
 }
 
-auto http(std::string method, std::string target,
-          std::vector<std::pair<std::string, std::string>> headers = {}) -> std::string {
+auto request(std::string method, std::string target,
+             std::vector<std::pair<std::string, std::string>> headers = {}) -> std::string {
   std::string req = method + " " + target + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n";
   for (auto& [k, v] : headers) req += k + ": " + v + "\r\n";
   req += "\r\n";
@@ -288,47 +288,47 @@ int main() {
     return 1;
   }
 
-  auto ok = exchange(port, http("GET", "/ok"));
+  auto ok = exchange(port, request("GET", "/ok"));
   expect_generated("GET /ok", ok, 200);
   CHECK_EQ(body_of(ok.bytes), std::string_view("hello"));
   CHECK(field_values(ok.bytes, "x-request-id").size() == 1);
   CHECK(field_values(ok.bytes, "content-type").size() == 1);
 
-  auto missing = exchange(port, http("GET", "/missing"));
+  auto missing = exchange(port, request("GET", "/missing"));
   expect_generated("GET /missing", missing, 404);
   CHECK(body_of(missing.bytes).find("not_found") != std::string_view::npos);
 
   auto huge = std::string(9000, 'b');
-  auto too_big = exchange(port, http("GET", "/ok", {{"x-big", huge}}));
+  auto too_big = exchange(port, request("GET", "/ok", {{"x-big", huge}}));
   expect_generated("431", too_big, 431);
 
   auto etag = field_values(ok.bytes, "etag");
   CHECK(etag.size() == 1);
   if (etag.size() == 1) {
-    auto not_modified = exchange(port, http("GET", "/ok", {{"if-none-match", etag[0]}}));
+    auto not_modified = exchange(port, request("GET", "/ok", {{"if-none-match", etag[0]}}));
     expect_generated("304", not_modified, 304);
     CHECK(body_of(not_modified.bytes).empty());
   }
 
-  auto head = exchange(port, http("HEAD", "/ok"));
+  auto head = exchange(port, request("HEAD", "/ok"));
   expect_generated("HEAD /ok", head, 200);
   CHECK(body_of(head.bytes).empty());
   auto cl = field_values(head.bytes, "content-length");
   CHECK(cl.size() == 1 && cl[0] == "5");
 
-  auto file = exchange(port, http("GET", "/files/hello.txt"));
+  auto file = exchange(port, request("GET", "/files/hello.txt"));
   expect_generated("static file", file, 200);
   CHECK_EQ(body_of(file.bytes), std::string_view("hello\n"));
 
-  auto file_head = exchange(port, http("HEAD", "/files/hello.txt"));
+  auto file_head = exchange(port, request("HEAD", "/files/hello.txt"));
   expect_generated("static HEAD", file_head, 200);
   CHECK(body_of(file_head.bytes).empty());
 
-  auto pinned = exchange(port, http("GET", "/files/fixed.txt"));
+  auto pinned = exchange(port, request("GET", "/files/fixed.txt"));
   expect_fixed("static Date rule", pinned, 200);
   CHECK_EQ(body_of(pinned.bytes), std::string_view("pinned\n"));
 
-  auto kept = exchange(port, http("GET", "/dated"));
+  auto kept = exchange(port, request("GET", "/dated"));
   expect_fixed("handler Date", kept, 200);
   CHECK_EQ(body_of(kept.bytes), std::string_view("kept"));
 

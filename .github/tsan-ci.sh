@@ -25,8 +25,9 @@ find build -name CTestTestfile.cmake -exec \
   sed -i -E 's/TIMEOUT "[0-9]+"/TIMEOUT "1200"/g' {} +
 # SSL_CTX_free: each event loop drops its own reference on its own thread.
 # The race TSan reports is inside libssl's refcount, which this build does
-# not instrument.
-export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:history_size=2:suppressions=.github/tsan.supp"
+# not instrument. ctest runs from the build directory, so the path is absolute.
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:history_size=2:suppressions=${here}/tsan.supp"
 set +e
 ctest --test-dir build --output-on-failure --parallel 2 \
   --output-junit /src/sanitizer-junit.xml > /src/sanitizer.log 2>&1

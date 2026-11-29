@@ -170,6 +170,13 @@ std::vector<Hop> x_forwarded_hops(const Request& rq) {
 
 }  // namespace
 
+auto address_trusted(const std::vector<IpRange>& trusted, std::string_view ip) -> bool {
+  if (ip.size() != 16) return false;
+  Bytes b{};
+  std::memcpy(b.data(), ip.data(), 16);
+  return trusted_ip(trusted, b);
+}
+
 std::optional<IpRange> parse_ip_range(std::string_view s) {
   auto slash = s.find('/');
   auto ip = parse_ip(s.substr(0, slash));

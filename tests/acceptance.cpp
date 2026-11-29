@@ -1286,6 +1286,8 @@ int main() {
     CHECK(d.debug_routes);
     CHECK_EQ(d.timeouts.request, std::chrono::milliseconds(std::chrono::hours(1)));
     CHECK_EQ(d.timeouts.drain, std::chrono::milliseconds(1000));
+    CHECK_EQ(d.timeouts.idle, std::chrono::milliseconds(10'000));
+    CHECK_EQ(d.timeouts.idle_trusted, std::chrono::milliseconds(620'000));
   }
 
   section("dev profile: CROCKET_PROFILE");
@@ -1326,6 +1328,7 @@ int main() {
                           "CROCKET_MAX_IN_FLIGHT", "CROCKET_MAX_HEADER_BYTES", "CROCKET_MAX_HEADER_COUNT",
                           "CROCKET_MAX_CONNECTIONS", "CROCKET_MAX_CONNECTIONS_PER_IP", "CROCKET_HTTP2_MAX_STREAMS",
                           "CROCKET_ETAG_MAX_BYTES", "CROCKET_REQUEST_TIMEOUT", "CROCKET_DRAIN_TIMEOUT",
+                          "CROCKET_IDLE_TIMEOUT", "CROCKET_IDLE_TRUSTED_TIMEOUT",
                           "CROCKET_TRUSTED_PROXIES", "CROCKET_PROXY_HEADER", "CROCKET_ALLOWED_HOSTS",
                           "CROCKET_DEBUG_ROUTES", "CROCKET_ADAPTIVE_PLACEMENT", "CROCKET_LOG_LEVEL"};
     for (auto* v : vars) ::unsetenv(v);
@@ -1349,6 +1352,8 @@ int main() {
     ::setenv("CROCKET_ETAG_MAX_BYTES", "0", 1);
     ::setenv("CROCKET_REQUEST_TIMEOUT", "15", 1);
     ::setenv("CROCKET_DRAIN_TIMEOUT", "2500ms", 1);
+    ::setenv("CROCKET_IDLE_TIMEOUT", "4s", 1);
+    ::setenv("CROCKET_IDLE_TRUSTED_TIMEOUT", "90s", 1);
     ::setenv("CROCKET_TRUSTED_PROXIES", "10.0.0.0/8, fd00::/8,", 1);
     ::setenv("CROCKET_PROXY_HEADER", "Forwarded", 1);
     ::setenv("CROCKET_ALLOWED_HOSTS", "api.example.com,*.example.org", 1);
@@ -1375,6 +1380,8 @@ int main() {
     CHECK_EQ(c.limits.etag_max_bytes, std::size_t(0));
     CHECK_EQ(c.timeouts.request, std::chrono::milliseconds(15'000));
     CHECK_EQ(c.timeouts.drain, std::chrono::milliseconds(2'500));
+    CHECK_EQ(c.timeouts.idle, std::chrono::milliseconds(4'000));
+    CHECK_EQ(c.timeouts.idle_trusted, std::chrono::milliseconds(90'000));
     CHECK_EQ(c.proxy.trusted.size(), std::size_t(2));
     CHECK_EQ(c.proxy.trusted.at(1), std::string("fd00::/8"));
     CHECK(c.proxy.header == ProxyHeader::Forwarded);
@@ -1391,11 +1398,22 @@ int main() {
     ::setenv("CROCKET_PROFILE", "dev", 1);
     CHECK_EQ(Config::from_env({.timeouts = {.request = std::chrono::seconds(10)}}).timeouts.request,
              std::chrono::milliseconds(std::chrono::hours(1)));
+    // Dev lengthens the deadline and shortens the drain. It leaves both idle timeouts.
+    CHECK_EQ(Config::from_env({.timeouts = {.idle = std::chrono::seconds(3), .idle_trusted = std::chrono::seconds(8)}})
+                 .timeouts.idle,
+             std::chrono::milliseconds(3'000));
+    CHECK_EQ(Config::from_env({.timeouts = {.idle = std::chrono::seconds(3), .idle_trusted = std::chrono::seconds(8)}})
+                 .timeouts.idle_trusted,
+             std::chrono::milliseconds(8'000));
     ::setenv("CROCKET_REQUEST_TIMEOUT", "2m", 1);
+    ::setenv("CROCKET_IDLE_TIMEOUT", "6s", 1);
+    ::setenv("CROCKET_IDLE_TRUSTED_TIMEOUT", "12s", 1);
     Config layered = Config::from_env();
     CHECK(layered.profile == Profile::Dev);
     CHECK(layered.debug_routes);  // from the profile
     CHECK_EQ(layered.timeouts.request, std::chrono::milliseconds(120'000));  // env beats profile
+    CHECK_EQ(layered.timeouts.idle, std::chrono::milliseconds(6'000));
+    CHECK_EQ(layered.timeouts.idle_trusted, std::chrono::milliseconds(12'000));
     layered.timeouts.request = std::chrono::seconds(5);  // code beats env
     CHECK_EQ(Crocket{layered}.config().timeouts.request, std::chrono::milliseconds(5'000));
     ::setenv("CROCKET_PORT", "7000", 1);
@@ -1404,6 +1422,8 @@ int main() {
     CHECK_EQ(Config::from_env({.server = {.port = 50051}}).server.port, 50051);
     ::unsetenv("CROCKET_PROFILE");
     ::unsetenv("CROCKET_REQUEST_TIMEOUT");
+    ::unsetenv("CROCKET_IDLE_TIMEOUT");
+    ::unsetenv("CROCKET_IDLE_TRUSTED_TIMEOUT");
     ::setenv("CROCKET_DEBUG_ROUTES", "0", 1);
     CHECK(!Config::from_env().debug_routes);
     ::unsetenv("CROCKET_DEBUG_ROUTES");
@@ -1421,6 +1441,9 @@ int main() {
     CHECK(contains(env_error("CROCKET_MAX_BODY_BYTES", "1T"), "CROCKET_MAX_BODY_BYTES=1T: expected a size in bytes"));
     CHECK(contains(env_error("CROCKET_REQUEST_TIMEOUT", "soon"), "CROCKET_REQUEST_TIMEOUT=soon: expected a duration"));
     CHECK(contains(env_error("CROCKET_REQUEST_TIMEOUT", "1.5s"), "CROCKET_REQUEST_TIMEOUT=1.5s: expected a duration"));
+    CHECK(contains(env_error("CROCKET_IDLE_TIMEOUT", "soon"), "CROCKET_IDLE_TIMEOUT=soon: expected a duration"));
+    CHECK(contains(env_error("CROCKET_IDLE_TRUSTED_TIMEOUT", "1.5s"),
+                   "CROCKET_IDLE_TRUSTED_TIMEOUT=1.5s: expected a duration"));
     CHECK(contains(env_error("CROCKET_DEBUG_ROUTES", "maybe"), "CROCKET_DEBUG_ROUTES=maybe: expected true or false"));
     CHECK(contains(env_error("CROCKET_PROXY_HEADER", "x-real-ip"), "expected x-forwarded-for or forwarded"));
     CHECK(contains(env_error("CROCKET_LOG_LEVEL", "trace"), "expected debug, info, warn or error"));

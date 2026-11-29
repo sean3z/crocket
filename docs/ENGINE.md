@@ -57,14 +57,18 @@ means one per physical core this process may use: distinct (package, core) pairs
 `/sys/devices/system/cpu/cpuN/topology` over the CPUs in its affinity mask, or every
 logical CPU when the topology can't be read (`src/cpus.cpp`). Hyperthread siblings would
 compete for one core, and a loop that waits for a CPU stalls all of its connections. On a
-16-core, 32-thread machine, 16 loops served about 1.6 times the requests of 32. Each has its own `h2o_context_t`, `h2o_evloop_t` and listening
-socket. The sockets share the port through `SO_REUSEPORT`, so the kernel spreads new
-connections across the loops, and a connection stays on one loop for its whole life. A
-loop owns every h2o object of its connections. Because `SO_REUSEPORT` would also let the
-sockets join another process's on the same port, and quietly take a share of its
-connections, the engine first binds an ordinary socket there. If anyone holds the port,
-that bind fails with "address already in use", as it does with a single loop. Only the `h2o_globalconf_t` (read-only
-once serving) and the TLS context are shared.
+16-core, 32-thread machine, 16 loops served about 1.6 times the requests of 32. Each has its own `h2o_evloop_t` and listening
+socket, and an `h2o_context_t` for ordinary connections. When `proxy.trusted` is not
+empty, that loop also has a second context, on the same loop, for those peers. The
+sockets share the port through `SO_REUSEPORT`, so the kernel spreads new connections
+across the loops, and a connection stays on one loop for its whole life. A loop owns
+every h2o object of its connections. Because `SO_REUSEPORT` would also let the sockets
+join another process's on the same port, and quietly take a share of its connections,
+the engine first binds an ordinary socket there. If anyone holds the port, that bind
+fails with "address already in use", as it does with a single loop. The
+`h2o_globalconf_t` (one, or two when trusted proxies are configured) is read-only once
+serving, and the TLS context is shared. Each configuration has its own proxy socket-pool
+timer, and disposing a context unregisters it, so loops still dispose one at a time.
 
 Handlers run on one worker pool of `Config::server.workers` threads (0 means
 `max(4, hardware_concurrency)`), shared by every loop. Handlers may block, for example on
@@ -230,10 +234,27 @@ Requests h2o cannot parse never reach the engine. h2o answers them itself with a
 400 (h1: a malformed request line or `Content-Length`, or more than 100 headers or
 about 400 KiB of them) or an h2 protocol error. They get no crocket log line.
 
-h2o's own timeouts still apply to connections: 10 s to receive an HTTP/1.1 request
-(`http1.req_timeout`) and 10 s of idleness on an HTTP/2 connection. Neither runs while a
-request is with a handler: h2o counts an h2 stream as "blocked by the server" from the
-moment it starts, and an h1 request has no read timeout while it is processed.
+Idle timeouts come from `timeouts.idle` and `timeouts.idle_trusted` (10 s and 620 s).
+h2o reads them from the connection's configuration whenever it arms the timer, and one
+configuration is shared by every connection on a context, so a peer in `proxy.trusted`
+is accepted onto the loop's second context. Everyone else uses the first. The choice is
+the TCP peer, made at accept, before HTTP/1, HTTP/2 prior knowledge, or TLS ALPN. An h2
+upgrade stays on the context that accepted the socket.
+
+On that configuration crocket sets `http1.req_timeout`, `http2.idle_timeout`, and
+`http3.idle_timeout` (crocket does not listen for QUIC; the HTTP/3 value is there for
+the same configuration). Neither HTTP/2 idle nor the HTTP/1 request timeout runs while
+a request is with a handler: h2o counts an h2 stream as "blocked by the server" from
+the moment it starts, and an h1 request has no read timeout while it is processed.
+`timeouts.request` is unchanged; it is still crocket's deadline, not h2o's timer.
+
+h2o also arms `http1.req_io_timeout` (5 s) while a keep-alive connection waits for the
+next request, so a silent HTTP/1 connection ends at the shorter of that gap and
+`timeouts.idle`. The trusted context sets the gap to `timeouts.idle_trusted` as well.
+Left at 5 s, a trusted keep-alive connection would still close before a load balancer
+that idles for 60 s or 600 s. Ordinary peers keep the 5 s gap, which is what stops a
+client that stops sending mid-request. The TLS handshake timeout stays at h2o's 10 s
+on both contexts.
 
 ## Deadlines and cancellation
 

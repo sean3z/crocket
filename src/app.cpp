@@ -246,6 +246,8 @@ Config Config::from_env(Config base) {
 
   env_duration("CROCKET_REQUEST_TIMEOUT", c.timeouts.request);
   env_duration("CROCKET_DRAIN_TIMEOUT", c.timeouts.drain);
+  env_duration("CROCKET_IDLE_TIMEOUT", c.timeouts.idle);
+  env_duration("CROCKET_IDLE_TRUSTED_TIMEOUT", c.timeouts.idle_trusted);
 
   env_list("CROCKET_TRUSTED_PROXIES", c.proxy.trusted);
   if (auto v = env_of("CROCKET_PROXY_HEADER")) {

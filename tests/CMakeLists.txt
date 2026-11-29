@@ -48,6 +48,13 @@ target_link_libraries(crocket_date_test PRIVATE crocket)
 add_test(NAME date COMMAND crocket_date_test)
 set_tests_properties(date PROPERTIES TIMEOUT 30)
 
+# Idle timeout follows the peer: a short one for everyone else, a long one for
+# proxy.trusted, over HTTP/1.1 keep-alive and HTTP/2 prior knowledge.
+add_executable(crocket_idle_test idle.cpp)
+target_link_libraries(crocket_idle_test PRIVATE crocket)
+add_test(NAME idle COMMAND crocket_idle_test)
+set_tests_properties(idle PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
 # Adaptive placement decisions, with durations supplied by the test.
 add_executable(crocket_placement_test placement.cpp)
 target_link_libraries(crocket_placement_test PRIVATE crocket)

@@ -112,9 +112,7 @@ jobs:
   # ThreadSanitizer is its own job: it sets ASLR on the runner, not in a
   # privileged container.
   sanitize:
-    # GCC 16.2 rejects constexpr route strings under -fsanitize=undefined for every tried -fno-sanitize set, so this job cannot build.
     name: ${{ matrix.title }}
-    continue-on-error: true
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
@@ -126,12 +124,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The build step probes the smallest -fno-sanitize set that still
-          # compiles a constexpr route string. null and nonnull-attribute were
-          # not enough. Every other undefined check still aborts.
+          # null, nonnull-attribute, and returns-nonnull-attribute turn off
+          # -fdelete-null-pointer-checks. constexpr evaluation of
+          # basic_string::_M_mutate then rejects `p != 0` on a route literal
+          # (reflect.hpp). Those three checks stay off. Every other
+          # undefined check still aborts.
           - id: ubsan
             title: UndefinedBehaviorSanitizer
-            flags: "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=null,nonnull-attribute -fno-omit-frame-pointer -g"
+            flags: "-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=null,nonnull-attribute,returns-nonnull-attribute -fno-omit-frame-pointer -g"
             link: "-fsanitize=undefined"
             runtime: UBSAN_OPTIONS
             runtime_value: "print_stacktrace=1:halt_on_error=1"
@@ -170,45 +170,6 @@ jobs:
         run: |
           set -euo pipefail
           san_flags="${{ matrix.flags }}"
-          if [ "${{ matrix.id }}" = ubsan ]; then
-            # null and nonnull-attribute were not enough: basic_string.tcc:399
-            # still rejected `p != 0` on a route literal. Probe a constexpr
-            # std::string and keep the smallest -fno-sanitize set that compiles.
-            # A plain constexpr std::string compiles with -fno-sanitize=null, but
-            # examples/hello.cpp does not. Probe that translation unit.
-            mkdir -p /tmp/ubsan-inc/crocket
-            printf '%s\n' '#pragma once' '#include <string_view>' \
-              'namespace crocket::version {' \
-              'inline constexpr int major = 0, minor = 0, patch = 0;' \
-              'inline constexpr std::string_view string = "0", commit = "unknown", compiler = "probe";' \
-              '}' > /tmp/ubsan-inc/crocket/version.hpp
-            found=""
-            for drop in \
-              null \
-              null,nonnull-attribute \
-              null,nonnull-attribute,pointer-overflow \
-              null,nonnull-attribute,pointer-overflow,alignment \
-              null,nonnull-attribute,pointer-overflow,alignment,vptr \
-              null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds \
-              null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds,object-size \
-              null,nonnull-attribute,pointer-overflow,alignment,vptr,bounds,object-size,builtin
-            do
-              if /opt/gcc-16.2/bin/g++-16.2 -std=c++26 -freflection \
-                   -I/tmp/ubsan-inc -Iinclude \
-                   -fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize="$drop" \
-                   -c examples/hello.cpp -o /tmp/ubsan-probe.o >/tmp/ubsan-probe.err 2>&1; then
-                found=$drop
-                break
-              fi
-            done
-            if [ -z "$found" ]; then
-              echo "constexpr route string still fails under every tried -fno-sanitize set"
-              cat /tmp/ubsan-probe.err
-              exit 1
-            fi
-            echo "UBSan constexpr route strings compile with -fno-sanitize=$found"
-            san_flags="-fsanitize=undefined -fno-sanitize-recover=undefined -fno-sanitize=$found -fno-omit-frame-pointer -g"
-          fi
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
             -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
@@ -262,9 +223,7 @@ jobs:
   # kernel setting and the Postgres published on 127.0.0.1:5432. No extra
   # token permissions and no privileged container.
   tsan:
-    # ASLR is lowered, but data races in task.hpp:266, client.cpp Perform, and engine_h2o.cpp drained still fail the suite and are reported, not suppressed.
     name: ThreadSanitizer
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 120
     services:
@@ -329,9 +288,7 @@ jobs:
           retention-days: 14
 
   coverage:
-    # auth and client still abort under gcov (a gdb replay exits without a stack), so there is no line percentage and this job does not block.
     name: Coverage
-    continue-on-error: true
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg

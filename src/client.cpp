@@ -266,7 +266,12 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
   bool in_callback = false;
   std::atomic<bool> settled{false};
   std::atomic<bool> canceled{false};
-  std::atomic<bool> suspended{false};
+  // Idle until await_suspend stores the handle and exchanges Armed. finish()
+  // exchanges Done only after `outcome` is written. The side that observes the
+  // other resumes (finish saw Armed) or continues inline (await_suspend saw
+  // Done). Doing both resumes a coroutine that is still inside await_suspend.
+  enum class Wake : unsigned char { Idle, Armed, Done };
+  std::atomic<Wake> wake{Wake::Idle};
   Outcome outcome;
   Response response;
   std::coroutine_handle<> handle;
@@ -329,7 +334,8 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
         std::free(p);
       }
     }
-    if (suspended.load(std::memory_order_acquire) && handle) crocket::detail::resume_on_worker(exchange, handle);
+    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed)
+      crocket::detail::resume_on_worker(exchange, handle);
   }
 
   void start();
@@ -824,20 +830,32 @@ class Perform {
   explicit Perform(std::shared_ptr<Attempt> attempt) : attempt_(std::move(attempt)) {}
   bool await_ready() const noexcept { return false; }
   bool await_suspend(std::coroutine_handle<> handle) {
-    attempt_->handle = handle;
-    attempt_->exchange = crocket::detail::current_exchange();
-    attempt_->arm_stop();
-    std::lock_guard lk(g_mu);
-    if (!g_pin) {
-      // Not suspended yet: finish() must not also resume the coroutine.
-      attempt_->finish_unavailable("no event loop");
+    auto* attempt = attempt_.get();
+    attempt->handle = handle;
+    attempt->exchange = crocket::detail::current_exchange();
+    attempt->arm_stop();
+    bool posted = false;
+    {
+      std::lock_guard lk(g_mu);
+      if (g_pin) {
+        post_async(g_pin, [kept = attempt_] { kept->start(); });
+        posted = true;
+      }
+    }
+    if (!posted) {
+      // Not armed: finish() publishes the outcome and does not resume.
+      attempt->finish_unavailable("no event loop");
       return false;
     }
-    attempt_->suspended.store(true, std::memory_order_release);
-    post_async(g_pin, [attempt = attempt_] { attempt->start(); });
-    return !attempt_->settled.load();
+    // Armed lets finish() resume, which can destroy this Perform before
+    // await_suspend returns. `prev` is the only thing read after that.
+    auto prev = attempt->wake.exchange(Attempt::Wake::Armed, std::memory_order_acq_rel);
+    return prev != Attempt::Wake::Done;
   }
-  Outcome await_resume() { return std::move(attempt_->outcome); }
+  Outcome await_resume() {
+    (void)attempt_->wake.load(std::memory_order_acquire);
+    return std::move(attempt_->outcome);
+  }
 
  private:
   std::shared_ptr<Attempt> attempt_;

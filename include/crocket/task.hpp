@@ -7,6 +7,7 @@
 // context (log lines, Deadline): an awaitable from another library that resumes
 // on its own thread is followed by a hop back.
 
+#include <atomic>
 #include <coroutine>
 #include <exception>
 #include <optional>
@@ -226,33 +227,41 @@ decltype(auto) worker_await(A&& a) {
 struct SyncWaitDriver {
   struct promise_type {
     std::binary_semaphore* done;
-    // Coroutine parameters are passed to the promise constructor; the first
-    // one is the semaphore to release when the driver finishes.
+    std::atomic<bool>* ready;
+    // Coroutine parameters are passed to the promise constructor. `ready` is
+    // released after err/out are written, so the waiter can acquire it; the
+    // semaphore only wakes that waiter.
     template <class... Rest>
-    explicit promise_type(std::binary_semaphore& s, Rest&...) noexcept : done(&s) {}
-    SyncWaitDriver get_return_object() noexcept { return {}; }
-    std::suspend_never initial_suspend() noexcept { return {}; }
+    explicit promise_type(std::binary_semaphore& s, std::atomic<bool>& r, Rest&...) noexcept : done(&s), ready(&r) {}
+    auto get_return_object() noexcept -> SyncWaitDriver { return {}; }
+    auto initial_suspend() noexcept -> std::suspend_never { return {}; }
     auto final_suspend() noexcept {
       struct Signal {
         std::binary_semaphore* s;
-        bool await_ready() noexcept { return false; }
-        void await_suspend(std::coroutine_handle<> h) noexcept {
+        std::atomic<bool>* ready;
+        auto await_ready() noexcept -> bool { return false; }
+        auto await_suspend(std::coroutine_handle<> h) noexcept -> void {
+          // Copy first: destroy() frees this awaiter along with the frame.
+          auto* flag = ready;
           auto* sem = s;
+          flag->store(true, std::memory_order_release);
           h.destroy();
           sem->release();
         }
-        void await_resume() noexcept {}
+        auto await_resume() noexcept -> void {}
       };
-      return Signal{done};
+      return Signal{done, ready};
     }
-    void return_void() noexcept {}
-    void unhandled_exception() noexcept { std::terminate(); }
+    auto return_void() noexcept -> void {}
+    auto unhandled_exception() noexcept -> void { std::terminate(); }
   };
 };
 
 template <class R, class A, class Out>
-SyncWaitDriver sync_wait_run(std::binary_semaphore& done, A& a, std::exception_ptr& err, Out& out) {
+auto sync_wait_run(std::binary_semaphore& done, std::atomic<bool>& ready, A& a, std::exception_ptr& err, Out& out)
+    -> SyncWaitDriver {
   (void)done;
+  (void)ready;
   try {
     if constexpr (std::is_void_v<R>) {
       co_await std::move(a);
@@ -272,10 +281,12 @@ template <detail::Awaitable A>
 auto sync_wait(A&& awaitable) -> detail::await_result_t<std::remove_cvref_t<A>> {
   using R = detail::await_result_t<std::remove_cvref_t<A>>;
   std::binary_semaphore done{0};
+  std::atomic<bool> ready{false};
   std::exception_ptr error;
   std::optional<std::conditional_t<std::is_void_v<R>, char, std::remove_reference_t<R>>> result;
-  detail::sync_wait_run<R>(done, awaitable, error, result);
+  detail::sync_wait_run<R>(done, ready, awaitable, error, result);
   done.acquire();
+  (void)ready.load(std::memory_order_acquire);
   if (error) std::rethrow_exception(error);
   if constexpr (!std::is_void_v<R>) return std::move(*result);
 }

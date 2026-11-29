@@ -272,6 +272,9 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
   // Done). Doing both resumes a coroutine that is still inside await_suspend.
   enum class Wake : unsigned char { Idle, Armed, Done };
   std::atomic<Wake> wake{Wake::Idle};
+  // Set when this attempt is awaited from sync_wait. finish() waits for the
+  // ramp to return before resuming, so the frame is not destroyed under it.
+  crocket::detail::SyncGate* sync_gate = nullptr;
   Outcome outcome;
   Response response;
   std::coroutine_handle<> handle;
@@ -334,8 +337,10 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
         std::free(p);
       }
     }
-    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed)
+    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed) {
+      if (sync_gate) sync_gate->wait_for_ramp();
       crocket::detail::resume_on_worker(exchange, handle);
+    }
   }
 
   void start();
@@ -833,6 +838,7 @@ class Perform {
     auto* attempt = attempt_.get();
     attempt->handle = handle;
     attempt->exchange = crocket::detail::current_exchange();
+    attempt->sync_gate = crocket::detail::current_sync_gate();
     attempt->arm_stop();
     bool posted = false;
     {
@@ -847,10 +853,11 @@ class Perform {
       attempt->finish_unavailable("no event loop");
       return false;
     }
-    // Armed lets finish() resume, which can destroy this Perform before
-    // await_suspend returns. `prev` is the only thing read after that.
-    auto prev = attempt->wake.exchange(Attempt::Wake::Armed, std::memory_order_acq_rel);
-    return prev != Attempt::Wake::Done;
+    // Publish Armed only if finish() has not already stored Done. A failed
+    // exchange leaves Done in place, so a later finish does not resume too.
+    auto state = Attempt::Wake::Idle;
+    return attempt->wake.compare_exchange_strong(state, Attempt::Wake::Armed, std::memory_order_acq_rel,
+                                                 std::memory_order_acquire);
   }
   Outcome await_resume() {
     (void)attempt_->wake.load(std::memory_order_acquire);

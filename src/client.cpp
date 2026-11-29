@@ -272,9 +272,6 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
   // Done). Doing both resumes a coroutine that is still inside await_suspend.
   enum class Wake : unsigned char { Idle, Armed, Done };
   std::atomic<Wake> wake{Wake::Idle};
-  // Set when this attempt is awaited from sync_wait. finish() waits for the
-  // ramp to return before resuming, so the frame is not destroyed under it.
-  crocket::detail::SyncGate* sync_gate = nullptr;
   Outcome outcome;
   Response response;
   std::coroutine_handle<> handle;
@@ -337,30 +334,12 @@ struct Attempt : std::enable_shared_from_this<Attempt> {
         std::free(p);
       }
     }
-    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed) defer_resume();
-  }
-
-  // h2o is still inside the callback that reached finish(), and it closes the
-  // response only after that callback returns. Resuming now would let the
-  // coroutine retry, and drop this attempt, before that close. The resume runs
-  // on a later turn of the loop. sync_wait's frame is resumed only after its
-  // call has returned.
-  void defer_resume() {
-    auto keep = shared_from_this();
-    auto h = handle;
-    auto* ex = exchange;
-    auto* gate = sync_gate;
-    auto go = [keep = std::move(keep), h, ex, gate] {
-      if (gate) gate->wait_for_ramp();
-      crocket::detail::resume_on_worker(ex, h);
-    };
-    Pin* pin = t_pin;
-    if (!pin) {
-      std::lock_guard lk(g_mu);
-      pin = g_pin;
-    }
-    if (pin) post_async(pin, std::move(go));
-    else go();
+    // Resume only when await_suspend has published Armed. The coroutine's
+    // continuation, if it is sync_wait, waits until that call has returned
+    // before touching the frame. Resuming here, still inside h2o's callback,
+    // is what keeps the attempt alive for the rest of this callback.
+    if (wake.exchange(Wake::Done, std::memory_order_acq_rel) == Wake::Armed)
+      crocket::detail::resume_on_worker(exchange, handle);
   }
 
   void start();
@@ -857,7 +836,6 @@ class Perform {
     auto* attempt = attempt_.get();
     attempt->handle = handle;
     attempt->exchange = crocket::detail::current_exchange();
-    attempt->sync_gate = crocket::detail::current_sync_gate();
     attempt->arm_stop();
     bool posted = false;
     {
@@ -872,15 +850,12 @@ class Perform {
       attempt->finish_unavailable("no event loop");
       return false;
     }
-    // Publish Armed only if finish() has not already stored Done. Either way
-    // exactly one side schedules the resume, and it is not this stack: h2o
-    // still has to leave the callback before the coroutine continues.
+    // Armed: finish() resumes. Done: finish() already published the outcome
+    // and did not resume, so this stack continues. The exchange does not
+    // overwrite Done, or a later finish() would resume as well.
     auto state = Attempt::Wake::Idle;
-    if (attempt->wake.compare_exchange_strong(state, Attempt::Wake::Armed, std::memory_order_acq_rel,
-                                              std::memory_order_acquire))
-      return true;
-    attempt->defer_resume();
-    return true;
+    return attempt->wake.compare_exchange_strong(state, Attempt::Wake::Armed, std::memory_order_acq_rel,
+                                                 std::memory_order_acquire);
   }
   Outcome await_resume() {
     (void)attempt_->wake.load(std::memory_order_acquire);

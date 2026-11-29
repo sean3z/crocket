@@ -24,8 +24,8 @@ already exists.
   attempt could be resumed by `finish` and also continued from
   `await_suspend` when the event loop completed in between, which freed the
   attempt while `await_suspend` was still using it. One atomic decides which
-  side continues, and that resume waits until h2o's callback has returned and
-  closed the response. Each event loop stores whether it drained with release,
+  side continues. A worker does not resume `sync_wait`'s frame until that
+  call has returned. Each event loop stores whether it drained with release,
   and shutdown acquire-loads that flag after the drain latch
   ([#80](https://github.com/sean3z/crocket/pull/80)).
 - **Idle connections behind a load balancer.** crocket now sets the idle

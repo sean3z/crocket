@@ -41,6 +41,13 @@ target_link_libraries(crocket_resilience_test PRIVATE crocket)
 add_test(NAME resilience COMMAND crocket_resilience_test)
 set_tests_properties(resilience PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 
+# Closing an HTTP/1 connection that still has unread request bytes must not
+# reset the socket out from under the error response.
+add_executable(crocket_linger_test linger.cpp)
+target_link_libraries(crocket_linger_test PRIVATE crocket)
+add_test(NAME linger COMMAND crocket_linger_test)
+set_tests_properties(linger PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
 # RFC 9110 Date on the wire: 200, errors, 304, HEAD, static files, and a Date
 # the handler set, which must not be duplicated.
 add_executable(crocket_date_test date.cpp)

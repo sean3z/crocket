@@ -1,0 +1,254 @@
+--- a/include/h2o.h
++++ b/include/h2o.h
+@@ -418,6 +418,14 @@
+          * a boolean value indicating whether or not to upgrade to HTTP/2
+          */
+         int upgrade_to_http2;
++        /**
++         * After a response is flushed, if this connection will not be reused and
++         * request bytes are still unread: shutdown the write side, discard input
++         * until EOF or this many milliseconds, then close. Zero closes immediately,
++         * which resets the connection when unread bytes are still arriving and can
++         * drop the response. crocket sets this (cmake/h2o-lingering-close.patch).
++         */
++        uint64_t lingering_timeout;
+     } http1;
+ 
+     struct {
+--- a/lib/http1.c
++++ b/lib/http1.c
+@@ -20,10 +20,13 @@
+  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  * IN THE SOFTWARE.
+  */
++#include <errno.h>
+ #include <inttypes.h>
+ #include <stddef.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
+ #include "picohttpparser.h"
+ #include "h2o.h"
+ #include "h2o/http1.h"
+@@ -75,6 +78,8 @@
+         void *data;
+         h2o_http1_upgrade_cb cb;
+     } upgrade;
++    /* discarding unread request bytes after the write side was shut down */
++    unsigned _lingering : 1;
+     /**
+      * the request body buffer
+      */
+@@ -120,6 +125,7 @@
+     h2o_init_request(&conn->req, &conn->super, NULL);
+ 
+     ++conn->_req_index;
++    conn->_lingering = 0;
+     conn->req._ostr_top = &conn->_ostr_final.super;
+ 
+     conn->_ostr_final = (struct st_h2o_http1_finalostream_t){{
+@@ -147,11 +153,15 @@
+     h2o_destroy_connection(&conn->super);
+ }
+ 
++static void start_lingering_close(struct st_h2o_http1_conn_t *conn);
++
+ static void cleanup_connection(struct st_h2o_http1_conn_t *conn)
+ {
++    if (conn->_lingering)
++        return;
+     if (!conn->req.http1_is_persistent) {
+-        /* TODO use lingering close */
+-        close_connection(conn, 1);
++        /* May half-close and discard unread input. See start_lingering_close. */
++        start_lingering_close(conn);
+         return;
+     }
+ 
+@@ -203,6 +213,126 @@
+     set_req_io_timeout(conn, 0, NULL);
+ }
+ 
++/* True when closing now would reset the connection, or the request body is not done. */
++static int http1_pending_input(struct st_h2o_http1_conn_t *conn)
++{
++    int fd, pending = 0;
++    if (conn->sock == NULL)
++        return 0;
++    if (conn->_req_entity_reader != NULL || conn->req.proceed_req != NULL)
++        return 1;
++    if (conn->sock->input != NULL && conn->sock->input->size != 0)
++        return 1;
++    fd = h2o_socket_get_fd(conn->sock);
++    if (fd < 0)
++        return 0;
++    if (ioctl(fd, FIONREAD, &pending) == 0 && pending > 0)
++        return 1;
++    return 0;
++}
++
++/* Drop bytes already pulled into the socket buffer, then whatever is still queued in the kernel. */
++static int discard_unread(struct st_h2o_http1_conn_t *conn)
++{
++    int fd;
++    char buf[4096];
++    if (conn->sock->input != NULL && conn->sock->input->size != 0)
++        h2o_buffer_consume(&conn->sock->input, conn->sock->input->size);
++    /* A TLS socket's fd is ciphertext. h2o's read callback discards that. */
++    if (conn->sock->ssl != NULL)
++        return 0;
++    fd = h2o_socket_get_fd(conn->sock);
++    if (fd < 0)
++        return 0;
++    /* Cap the drain so a peer that never stops cannot pin the event loop. */
++    size_t left = 8u * 1024u * 1024u;
++    while (left != 0) {
++        ssize_t n;
++        while ((n = read(fd, buf, sizeof(buf))) == -1 && errno == EINTR)
++            ;
++        if (n == 0)
++            return 1; /* peer closed */
++        if (n < 0)
++            return 0; /* EAGAIN, or the socket is gone */
++        left -= (size_t)n < left ? (size_t)n : left;
++    }
++    return 0;
++}
++
++static void lingering_on_timeout(h2o_timer_t *entry)
++{
++    struct st_h2o_http1_conn_t *conn = H2O_STRUCT_FROM_MEMBER(struct st_h2o_http1_conn_t, _timeout_entry, entry);
++    /* One last drain so close() does not reset a connection that still has data queued. */
++    discard_unread(conn);
++    close_connection(conn, 1);
++}
++
++static void lingering_on_read(h2o_socket_t *sock, const char *err)
++{
++    struct st_h2o_http1_conn_t *conn = sock->data;
++    if (err != NULL) {
++        close_connection(conn, 1);
++        return;
++    }
++    if (sock->input != NULL && sock->input->size != 0)
++        h2o_buffer_consume(&sock->input, sock->input->size);
++}
++
++static uint64_t linger_budget(struct st_h2o_http1_conn_t *conn)
++{
++    uint64_t timeout = conn->super.ctx->globalconf->http1.lingering_timeout;
++    /* Drain must not be held open by a linger. graceful_shutdown_timeout is that
++     * budget (crocket sets it from timeouts.drain). Read it; don't store a new one. */
++    if (conn->super.ctx->shutdown_requested) {
++        uint64_t drain = conn->super.ctx->globalconf->http2.graceful_shutdown_timeout;
++        if (drain != 0 && drain < timeout)
++            timeout = drain;
++    }
++    return timeout;
++}
++
++/**
++ * The response has been flushed and this connection will not take another request.
++ * Closing with unread request bytes still in the kernel makes Linux send RST, and
++ * that reset can discard the response before the client reads it. Shut the write
++ * side down (the client sees the response, then FIN) and throw away input until
++ * the peer closes or http1.lingering_timeout elapses.
++ * Tunnels and upgraded connections (WebSocket) are closed as before: their unread
++ * bytes are the upgraded stream, not a request body to discard.
++ */
++static void start_lingering_close(struct st_h2o_http1_conn_t *conn)
++{
++    uint64_t timeout;
++    int fd, rc;
++    if (conn->_lingering)
++        return;
++    timeout = linger_budget(conn);
++    /* No response yet (state HEAD): nothing to protect from a reset. Tunnels and
++     * upgrades own the byte stream. A zero timeout is the historical immediate close. */
++    if (conn->sock == NULL || conn->req.is_tunnel_req || conn->upgrade.cb != NULL || timeout == 0 ||
++        conn->_ostr_final.state == OSTREAM_STATE_HEAD || !http1_pending_input(conn)) {
++        close_connection(conn, 1);
++        return;
++    }
++    conn->_lingering = 1;
++    conn->req.http1_is_persistent = 0;
++    conn->req.proceed_req = NULL;
++    conn->_req_entity_reader = NULL;
++    fd = h2o_socket_get_fd(conn->sock);
++    if (fd >= 0) {
++        while ((rc = shutdown(fd, SHUT_WR)) == -1 && errno == EINTR)
++            ;
++        (void)rc;
++    }
++    if (discard_unread(conn)) {
++        close_connection(conn, 1);
++        return;
++    }
++    clear_timeouts(conn);
++    set_req_timeout(conn, timeout, lingering_on_timeout);
++    h2o_socket_read_start(conn->sock, lingering_on_read);
++}
++
+ static void entity_read_do_send_error(struct st_h2o_http1_conn_t *conn, int status, size_t status_error_index, const char *reason,
+                                       const char *body)
+ {
+@@ -805,7 +935,7 @@
+ {
+     struct st_h2o_http1_conn_t *conn = (void *)_conn;
+     conn->req.http1_is_persistent = 0;
+-    close_connection(conn, 1);
++    start_lingering_close(conn);
+ }
+ 
+ static void on_timeout(struct st_h2o_http1_conn_t *conn)
+@@ -867,6 +997,10 @@
+         conn->req.http1_is_persistent = 0;
+ 
+     conn->_ostr_final.state = OSTREAM_STATE_DONE;
++    if (conn->super.ctx->shutdown_requested && !conn->req.is_tunnel_req) {
++        start_lingering_close(conn);
++        return;
++    }
+     if (conn->req.proceed_req == NULL)
+         cleanup_connection(conn);
+ }
+@@ -906,6 +1040,13 @@
+ 
+     conn->_ostr_final.state = OSTREAM_STATE_DONE;
+ 
++    /* Drain asked us to go away. A body still arriving must not keep the socket
++     * open until the client finishes it, and it must not be reset either. */
++    if (conn->super.ctx->shutdown_requested && !conn->req.is_tunnel_req) {
++        start_lingering_close(conn);
++        return;
++    }
++
+     if (conn->req.is_tunnel_req) {
+         /* We have received a complete request (the end of the request is the request headers, see `fixup_request`), and the
+          * connection is not going to handle any more requests. Therefore, we can close the connection immediately, regardless of if
+@@ -1276,7 +1417,23 @@
+ 
+ static void initiate_graceful_shutdown(h2o_conn_t *_conn)
+ {
+-    /* note: nothing special needs to be done for handling graceful shutdown */
++    struct st_h2o_http1_conn_t *conn = (void *)_conn;
++    /* Response already flushed, request body not finished: half-close now.
++     * lingering_timeout is capped by the caller to the drain budget. A timer
++     * already running is shortened to that same budget. */
++    if (conn->_lingering) {
++        uint64_t timeout = linger_budget(conn);
++        if (timeout == 0)
++            close_connection(conn, 1);
++        else
++            set_req_timeout(conn, timeout, lingering_on_timeout);
++        return;
++    }
++    if (conn->req.is_tunnel_req || conn->upgrade.cb != NULL)
++        return;
++    if (conn->_ostr_final.state == OSTREAM_STATE_DONE &&
++        (conn->_req_entity_reader != NULL || conn->req.proceed_req != NULL))
++        start_lingering_close(conn);
+ }
+ 
+ static const h2o_conn_callbacks_t h1_callbacks = {

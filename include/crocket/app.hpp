@@ -83,6 +83,11 @@ struct LimitsConfig {
 struct TimeoutsConfig {
   std::chrono::milliseconds request{30'000};  // 504 deadline.exceeded
   std::chrono::milliseconds drain{10'000};    // graceful shutdown budget
+  /// After an HTTP/1 response is flushed, how long a connection that will not
+  /// be reused keeps reading and discarding unread request bytes. Closing
+  /// sooner, while those bytes are still arriving, is a TCP reset and the
+  /// client can lose the response. The dev profile uses one second.
+  std::chrono::milliseconds linger{10'000};
   /// Idle connection whose peer is not in proxy.trusted: HTTP/1.1 keep-alive
   /// and HTTP/2. A request in progress is not cut short by it.
   std::chrono::milliseconds idle{10'000};
@@ -153,7 +158,7 @@ struct Config {
   log::Options log = {};  // level, sampling, redaction, sink
 
   /// Dev defaults: GET /__routes, a one-hour deadline (room for a debugger
-  /// breakpoint), a one-second drain, debug logs and listening on 127.0.0.1.
+  /// breakpoint), a one-second drain and linger, debug logs and listening on 127.0.0.1.
   static Config dev();
   /// The profile from CROCKET_PROFILE (dev or release), then every other
   /// CROCKET_* variable on top (see the README's table). Throws

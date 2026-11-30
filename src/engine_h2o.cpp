@@ -67,10 +67,12 @@ namespace {
 using namespace std::chrono_literals;
 
 /// After answering early (413, 504, ...) an h1 connection keeps reading and
-/// dropping the rest of the body, one piece at a time, until it ends. Closing
-/// sooner, while the client is still uploading, leaves unread bytes in the
-/// kernel receive buffer; close() then sends RST and the client never sees
-/// the response. The bytes are not stored.
+/// dropping the rest of the body, one piece at a time, until it ends, so the
+/// connection can be reused. When it cannot (Connection: close, a request h2o
+/// rejects, or drain), h2o half-closes instead: the response is flushed,
+/// shutdown(SHUT_WR) lets the client read it, and unread bytes are discarded
+/// until EOF or timeouts.linger. The bytes are not stored. HTTP/2 and upgraded
+/// connections (WebSocket) are not lingered.
 
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_reload{false};  // SIGHUP: load the TLS certificate and key again
@@ -1069,7 +1071,10 @@ void Loop::serve() {
   h2o_socket_read_stop(listener_);
   h2o_socket_close(listener_);  // new connections are refused from here on
   listener_ = nullptr;
-  h2o_context_request_shutdown(&ctx_);  // GOAWAY on h2; idle h1 connections close
+  // h2o half-closes an h1 connection whose response is already out. The linger
+  // timer is timeouts.linger, and during this shutdown it is also capped at
+  // timeouts.drain (http2.graceful_shutdown_timeout), read on the loop thread.
+  h2o_context_request_shutdown(&ctx_);  // GOAWAY on h2; h1 with a response out half-closes
   if (trusted_) h2o_context_request_shutdown(&trusted_ctx_);
   auto drain_until = Clock::now() + cfg_.timeouts.drain;
   while ((!live_.empty() || e_.outstanding_.load() > 0) && Clock::now() < drain_until) h2o_evloop_run(ctx_.loop, 50);
@@ -1127,6 +1132,9 @@ auto Engine::init_config(h2o_globalconf_t& config, std::uint64_t idle, bool trus
   // Plain-text HTTP/2 (prior knowledge or Upgrade: h2c) only when asked for.
   config.http1.upgrade_to_http2 = opts_.h2_prior_knowledge ? 1 : 0;
   config.http1.req_timeout = idle;
+  // 0 closes immediately. A positive value is how long h2o discards unread
+  // request bytes after shutting down the write side. See lib/http1.c.
+  config.http1.lingering_timeout = std::uint64_t(std::max<std::int64_t>(0, cfg_.timeouts.linger.count()));
   // h2o arms req_io_timeout while waiting for the next HTTP/1 request, so the
   // 5 s default would close a trusted keep-alive connection before idle_trusted.
   // Ordinary peers keep that 5 s gap: it is the slow-client limit, and a silent

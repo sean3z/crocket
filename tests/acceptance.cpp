@@ -1286,6 +1286,7 @@ int main() {
     CHECK(d.debug_routes);
     CHECK_EQ(d.timeouts.request, std::chrono::milliseconds(std::chrono::hours(1)));
     CHECK_EQ(d.timeouts.drain, std::chrono::milliseconds(1000));
+    CHECK_EQ(d.timeouts.linger, std::chrono::milliseconds(1000));
     CHECK_EQ(d.timeouts.idle, std::chrono::milliseconds(10'000));
     CHECK_EQ(d.timeouts.idle_trusted, std::chrono::milliseconds(620'000));
   }
@@ -1328,6 +1329,7 @@ int main() {
                           "CROCKET_MAX_IN_FLIGHT", "CROCKET_MAX_HEADER_BYTES", "CROCKET_MAX_HEADER_COUNT",
                           "CROCKET_MAX_CONNECTIONS", "CROCKET_MAX_CONNECTIONS_PER_IP", "CROCKET_HTTP2_MAX_STREAMS",
                           "CROCKET_ETAG_MAX_BYTES", "CROCKET_REQUEST_TIMEOUT", "CROCKET_DRAIN_TIMEOUT",
+                          "CROCKET_LINGER_TIMEOUT",
                           "CROCKET_IDLE_TIMEOUT", "CROCKET_IDLE_TRUSTED_TIMEOUT",
                           "CROCKET_TRUSTED_PROXIES", "CROCKET_PROXY_HEADER", "CROCKET_ALLOWED_HOSTS",
                           "CROCKET_DEBUG_ROUTES", "CROCKET_ADAPTIVE_PLACEMENT", "CROCKET_LOG_LEVEL"};
@@ -1352,6 +1354,7 @@ int main() {
     ::setenv("CROCKET_ETAG_MAX_BYTES", "0", 1);
     ::setenv("CROCKET_REQUEST_TIMEOUT", "15", 1);
     ::setenv("CROCKET_DRAIN_TIMEOUT", "2500ms", 1);
+    ::setenv("CROCKET_LINGER_TIMEOUT", "3s", 1);
     ::setenv("CROCKET_IDLE_TIMEOUT", "4s", 1);
     ::setenv("CROCKET_IDLE_TRUSTED_TIMEOUT", "90s", 1);
     ::setenv("CROCKET_TRUSTED_PROXIES", "10.0.0.0/8, fd00::/8,", 1);
@@ -1380,6 +1383,7 @@ int main() {
     CHECK_EQ(c.limits.etag_max_bytes, std::size_t(0));
     CHECK_EQ(c.timeouts.request, std::chrono::milliseconds(15'000));
     CHECK_EQ(c.timeouts.drain, std::chrono::milliseconds(2'500));
+    CHECK_EQ(c.timeouts.linger, std::chrono::milliseconds(3'000));
     CHECK_EQ(c.timeouts.idle, std::chrono::milliseconds(4'000));
     CHECK_EQ(c.timeouts.idle_trusted, std::chrono::milliseconds(90'000));
     CHECK_EQ(c.proxy.trusted.size(), std::size_t(2));
@@ -1393,6 +1397,7 @@ int main() {
 
     // Precedence: defaults < base < profile < env < code.
     CHECK_EQ(Config::from_env().timeouts.request, std::chrono::milliseconds(30'000));
+    CHECK_EQ(Config::from_env().timeouts.linger, std::chrono::milliseconds(10'000));
     CHECK_EQ(Config::from_env({.timeouts = {.request = std::chrono::seconds(10)}}).timeouts.request,
              std::chrono::milliseconds(10'000));
     ::setenv("CROCKET_PROFILE", "dev", 1);

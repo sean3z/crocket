@@ -1260,6 +1260,7 @@ Everything about configuring a server: `Config`, the dev profile, proxies and th
 Config cfg = Config::from_env();      // CROCKET_PROFILE, CROCKET_PORT, ... (see below)
 cfg.timeouts.request      = 10s;      // 504 deadline.exceeded
 cfg.timeouts.drain        = 5s;       // graceful shutdown budget
+cfg.timeouts.linger       = 10s;      // discard unread HTTP/1 body bytes on close
 cfg.timeouts.idle         = 10s;      // idle connection, not from proxy.trusted
 cfg.timeouts.idle_trusted = 620s;     // idle connection from proxy.trusted
 cfg.limits.max_body_bytes = 1 << 20;  // 413 body.too_large
@@ -1328,6 +1329,7 @@ Every resource a client can make the server hold has a bound. The defaults follo
 | `limits.etag_max_bytes` | 1 MiB | Bodies longer than this get no automatic ETag (hashing is about a microsecond per 10 KiB); set one yourself, or 0 for none |
 | `limits.max_in_flight` | 1024 | 503 `server.busy` |
 | `timeouts.request` | 30 s | 504 `deadline.exceeded` |
+| `timeouts.linger` | 10 s (1 s in dev) | After an HTTP/1 response, discard unread request bytes before closing, so that close is not a TCP reset. During drain the wait is capped by the time left in `timeouts.drain` |
 | `timeouts.idle` | 10 s | Idle HTTP/2 connection, and the time HTTP/1.1 allows a request to arrive, when the peer is not in `proxy.trusted`. A request in progress is not cut off. A silent HTTP/1.1 connection also ends after 5 s with no bytes, so it closes at the shorter of the two |
 | `timeouts.idle_trusted` | 620 s | The same, for a peer in `proxy.trusted`, including that 5 s gap, so a load balancer's idle timeout fires first |
 | A request arriving slowly | 5 s between reads | An ordinary connection is closed. A peer in `proxy.trusted` uses `timeouts.idle_trusted` for this gap |
@@ -1438,6 +1440,7 @@ booleans are `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; lists are comma-
 | `CROCKET_ETAG_MAX_BYTES` | `limits.etag_max_bytes` | `1M` |
 | `CROCKET_REQUEST_TIMEOUT` | `timeouts.request` | `30s` (an hour in dev) |
 | `CROCKET_DRAIN_TIMEOUT` | `timeouts.drain` | `10s` (`1s` in dev) |
+| `CROCKET_LINGER_TIMEOUT` | `timeouts.linger` | `10s` (`1s` in dev) |
 | `CROCKET_IDLE_TIMEOUT` | `timeouts.idle` | `10s` |
 | `CROCKET_IDLE_TRUSTED_TIMEOUT` | `timeouts.idle_trusted` | `620s` |
 | `CROCKET_TRUSTED_PROXIES` | `proxy.trusted` | none |

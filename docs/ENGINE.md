@@ -175,9 +175,14 @@ When the engine answers before the body is in (413, or a 504 during a slow uploa
 - **h2:** it ends the request body with `h2o_httpclient_error_is_eos`, so h2o resets the
   stream with `NO_ERROR` once the response is out (RFC 9113, section 8.1).
 - **h1:** it keeps reading and dropping the body, one piece at a time, until the body
-  ends, so the connection can take the next request. The bytes are not stored. Closing
-  the socket while the client is still uploading leaves unread data in the kernel
-  receive buffer; that close is a TCP RST and the client never sees the response.
+  ends, so the connection can take the next request. The bytes are not stored. When
+  the connection will not be reused (`Connection: close`, a request h2o itself
+  rejects, or drain) and unread request bytes are still arriving, h2o does a
+  lingering close: the response is flushed, the write side is shut down, and input
+  is discarded until the client closes or `timeouts.linger` (10 s, 1 s in the dev
+  profile, `CROCKET_LINGER_TIMEOUT`). While the process is draining, that wait is
+  also capped by `timeouts.drain`, so a half-close started as shutdown begins
+  finishes inside the drain window. Upgraded connections are not lingered.
 
 HTTP/2 bodies are read until END_STREAM, so gRPC needs no framing of its own. Chunked
 HTTP/1.1 uploads are decoded by h2o and accepted.

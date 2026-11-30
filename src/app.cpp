@@ -36,6 +36,7 @@ void apply_dev(Config& c) {
   c.timeouts.request = std::chrono::hours(1);
   c.log.level = log::Level::debug;
   c.timeouts.drain = std::chrono::seconds(1);
+  c.timeouts.linger = std::chrono::seconds(1);
 }
 }  // namespace
 
@@ -246,6 +247,7 @@ Config Config::from_env(Config base) {
 
   env_duration("CROCKET_REQUEST_TIMEOUT", c.timeouts.request);
   env_duration("CROCKET_DRAIN_TIMEOUT", c.timeouts.drain);
+  env_duration("CROCKET_LINGER_TIMEOUT", c.timeouts.linger);
   env_duration("CROCKET_IDLE_TIMEOUT", c.timeouts.idle);
   env_duration("CROCKET_IDLE_TRUSTED_TIMEOUT", c.timeouts.idle_trusted);
 

@@ -46,10 +46,21 @@ block(SCOPE_FOR VARIABLES)
   # closed). Above crocket's Config::limits.max_header_count, so crocket sends
   # the 431 instead. Code including h2o.h gets the same value (below).
   string(APPEND CMAKE_C_FLAGS " -DH2O_MAX_HEADERS=128")
+  # h2o's HTTP/1 close is immediate (`/* TODO use lingering close */` in
+  # lib/http1.c). Unread request bytes still in the kernel turn that close into
+  # a TCP reset. cmake/h2o-lingering-close.patch half-closes and discards them
+  # for http1.lingering_timeout, which crocket sets from timeouts.linger.
+  # The apply step uses git apply, or CMake itself when git is not installed.
+  # It does not call patch(1). Re-applying (a reconfigure, or a source dir that
+  # already has the patch) is success. A pin that moves the surrounding lines
+  # will fail here; refresh the patch in the same commit as the new
+  # CROCKET_H2O_COMMIT.
   FetchContent_Declare(h2o
     URL https://github.com/h2o/h2o/archive/${CROCKET_H2O_COMMIT}.tar.gz
     URL_HASH SHA256=${CROCKET_H2O_SHA256}
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH=${CMAKE_CURRENT_SOURCE_DIR}/cmake/h2o-lingering-close.patch
+                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/apply-h2o-patch.cmake
     EXCLUDE_FROM_ALL
     SYSTEM)
   # h2o installs a standalone server, headers, man pages and pkg-config files.

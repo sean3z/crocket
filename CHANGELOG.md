@@ -17,6 +17,15 @@ The release job attaches the SBOM files when a GitHub Release for the tag
 already exists.
 
 ### Fixed
+- **HTTP/1 close with unread request bytes.** Closing a connection that still
+  had unread request bytes was an immediate `close()`, which Linux turns into
+  a TCP reset. A client that kept sending after an early error then saw
+  `ECONNRESET` where a clean end of the response should have been. HTTP/1 now
+  shuts down the write side after the response is flushed and discards unread
+  bytes until the client closes or `timeouts.linger` (10 seconds, 1 second in
+  the dev profile, `CROCKET_LINGER_TIMEOUT`). During drain that wait is capped
+  by `timeouts.drain`. Upgraded connections and HTTP/2 are unchanged
+  ([#81](https://github.com/sean3z/crocket/pull/81)).
 - **Races in `sync_wait`, the HTTP client, and shutdown.** `sync_wait` writes
   the result on the thread that finishes the coroutine; the waiting thread
   reads it. A release store publishes that write. A worker does not resume

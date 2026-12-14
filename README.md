@@ -2369,7 +2369,6 @@ curl localhost:8000/hello/Rocketeer/42   # Hello, 42 year old named Rocketeer!
 ./dev bench --compare main       # on a branch: the change from main; exits 1 if >10% worse
 ./dev bench micro                # in-process only (seconds)
 ./dev bench load router wait     # chosen load scenarios
-./dev bench --vs-rocket load     # the same scenarios against Rocket 0.5 too (needs cargo)
 ./dev bench --vs-h2o load        # and against h2o alone: what crocket adds per request
 ./dev bench auth                 # me(Auth<>): off, cache hit, cache miss
 ./dev bench client               # one localhost GET through http::Client
@@ -2403,13 +2402,9 @@ server, and `./dev bench` warns: `h2load's threads were 98% busy, so req/s is th
 limit`. CPU per request does not depend on the client, so compare that instead. `--duration`, `--clients` and `--threads` (h2load's) change the load. `--realistic`
 attaches `Logger` and `Metrics` to the server, as most production apps do.
 
-`--vs-rocket` builds [bench/rocket](bench/rocket) (Rocket 0.5, the same routes and bodies)
-with cargo, runs the same scenarios against it over HTTP/1.1 (Rocket serves HTTP/2 only
-over TLS), and prints the two side by side. The load is closed-loop: each connection waits
-for its response before sending the next request. So with few connections the numbers
-mostly reflect per-request latency, and with many (`--clients 256` or more) the server's
-throughput, until the client runs out of CPU. The CPU per request columns compare the two
-servers whatever the client's limit.
+Cross-framework comparisons (Rocket, Axum, Fastify, Spring Boot, FastAPI, Drogon and
+others) live in [crocket-bench](https://github.com/sean3z/crocket-bench), and the published
+results are at [crocket.dev/benchmarks](https://crocket.dev/benchmarks/).
 
 `--vs-h2o` runs [bench/h2o.cpp](bench/h2o.cpp), h2o with crocket's engine setup (one event
 loop per physical core, the same listeners, h2c with prior knowledge) and a handler that

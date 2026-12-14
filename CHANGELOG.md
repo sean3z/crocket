@@ -88,6 +88,13 @@ already exists.
   [docs/STABILITY.md](docs/STABILITY.md)
   ([#66](https://github.com/sean3z/crocket/pull/66)).
 
+### Removed
+- **`./dev bench --vs-rocket`.** `bench/rocket` (Rocket 0.5) and the `--vs-rocket`
+  option are gone. Cross-framework comparisons live in
+  [crocket-bench](https://github.com/sean3z/crocket-bench), and the published
+  results are at [crocket.dev/benchmarks](https://crocket.dev/benchmarks/)
+  ([#PRNUM](https://github.com/sean3z/crocket/pull/PRNUM)).
+
 ## [0.5.3] - 2026-11-27
 
 SIGTERM tears a drained loop down on the thread that owns its sockets, an

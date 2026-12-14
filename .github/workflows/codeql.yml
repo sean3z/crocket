@@ -59,9 +59,39 @@ jobs:
           set -euo pipefail
           cmake --build build-codeql --target libh2o-evloop
 
+      # Results go to a SARIF file instead of being uploaded, so the vendored
+      # h2o findings can be removed before upload. Diagnostic output is still
+      # uploaded if the analysis fails.
       - name: Analyze
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
+          category: /language:c-cpp
+          output: sarif-results
+          upload: failure-only
+
+      # h2o is fetched into build-codeql/_deps/h2o-src, and it is the only code
+      # this job compiles, so every finding so far has been in h2o's own C
+      # sources. Those are upstream's to fix. paths-ignore in a CodeQL config
+      # does not drop results from compiled languages, so the SARIF is filtered
+      # by path before it is uploaded. The toolchain image has no Python, which
+      # filter-sarif needs, so it is installed first.
+      - name: Install Python for SARIF filtering
+        run: |
+          set -euo pipefail
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3
+
+      - name: Drop findings in vendored dependencies
+        uses: advanced-security/filter-sarif@2da736ff05ef065cb2894ac6892e47b5eac2c3c0 # v1.1
+        with:
+          patterns: '-**/_deps/**'
+          input: sarif-results/c-cpp.sarif
+          output: sarif-results/c-cpp.sarif
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: sarif-results
           category: /language:c-cpp
 
       - name: Record what was analyzed

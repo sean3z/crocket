@@ -2,7 +2,7 @@
 #   docker run -p 8000:8000 ghcr.io/sean3z/crocket-hello:stable
 #   curl localhost:8000/hello/Rocketeer/42
 # It runs in the toolchain image, so GCC 16.2's libstdc++ is there at run time.
-FROM ghcr.io/sean3z/crocket-toolchain:gcc-16.2
+FROM ghcr.io/sean3z/crocket-toolchain:gcc-16.2@sha256:01a67483c60a94ea58bee7f7a65e9c9739b0b7f86e56a2610fc5bdf6292fcf7e
 # The commit for crocket_build_info (.git is not in the build context).
 ARG CROCKET_GIT_COMMIT=unknown
 COPY . /src

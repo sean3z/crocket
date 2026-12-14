@@ -93,7 +93,7 @@ already exists.
   option are gone. Cross-framework comparisons live in
   [crocket-bench](https://github.com/sean3z/crocket-bench), and the published
   results are at [crocket.dev/benchmarks](https://crocket.dev/benchmarks/)
-  ([#PRNUM](https://github.com/sean3z/crocket/pull/PRNUM)).
+  ([#85](https://github.com/sean3z/crocket/pull/85)).
 
 ## [0.5.3] - 2026-11-27
 

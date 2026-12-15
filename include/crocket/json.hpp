@@ -57,7 +57,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -315,14 +314,22 @@ struct Path {
 };
 std::string pointer(const Path* p);  // RFC 6901
 
-/// Remembers an object's keys to reject a repeated one. Up to 16 keys it
-/// allocates nothing; past that, keys go into an open-addressing table of views.
+/// Remembers an object's keys to reject a repeated one. The first 16 keys go in
+/// fixed slots; past that, keys go into an open-addressing table of views.
 /// The set keeps views, not copies: a key that views the input being read
 /// (`stable`) is kept as it is, and any other (a key with escapes, decoded into
-/// the reader's reused buffer) is copied once. Keys compare by their decoded
-/// text, so "a" and "\u0061" are the same key.
+/// the reader's reused buffer) is copied once, which allocates. So up to 16 keys
+/// without escapes allocate nothing. Keys compare by their decoded text, so "a"
+/// and "\u0061" are the same key. Not copyable or movable: the views would
+/// point at another set's copies.
 class KeySet {
  public:
+  KeySet() = default;
+  KeySet(const KeySet&) = delete;
+  KeySet& operator=(const KeySet&) = delete;
+  KeySet(KeySet&&) = delete;
+  KeySet& operator=(KeySet&&) = delete;
+
   /// False if `k` is already in the set. On success `k` views the set's own
   /// copy when it was not stable, so it stays valid as long as the set.
   bool insert(std::string_view& k, bool stable) {
@@ -343,8 +350,9 @@ class KeySet {
   bool insert_table(std::string_view& k, bool stable);
   void rehash(std::size_t slots);
 
-  // Not std::string_view: that would zero all 16 slots each time a set is made,
-  // and one is made for every object read. Only the first n_ are ever read.
+  // Raw slots, so the class asks for no initialization of them. The compiler may
+  // still zero them (GCC with -std=c++26 does for a local KeySet). Only the
+  // first n_ are ever read.
   struct Key {
     const char* data;
     std::size_t size;
@@ -1168,21 +1176,25 @@ bool read_struct(Reader& r, T& out, const Path* path, std::string_view tag_field
       for (std::size_t i = 0; i < N; ++i)
         if (names[i] == key) { idx = i; break; }
     if (idx == N) {
-      // skip() reuses the buffer `key` points into when it had escapes: copy it then.
+      // skip() reuses the buffer `key` points into when it had escapes, so the
+      // path under it must view the input or a copy.
       const bool stable = r.in_input(key);
-      std::string unknown;
-      if (!stable) unknown.assign(key);
-      std::string_view name = stable ? key : std::string_view(unknown);
-      Path child{path, name};
       if (!tag_field.empty() && key == tag_field) {
+        std::string copy;
+        std::string_view name = stable ? key : std::string_view(copy.assign(key));
+        Path child{path, name};
         if (!r.skip(&child)) return false;
         continue;
       }
-      if (deny_unknown || r.options().deny_unknown_fields)
+      if (deny_unknown || r.options().deny_unknown_fields) {
+        Path child{path, key};
         return r.fail(Errc::unknown_field, &child, "unknown field \"" + std::string(key) + "\"");
+      }
       if (!others) others.emplace();
-      if (std::string_view kept = name; !others->insert(kept, stable))
+      std::string_view name = key;  // becomes the set's own copy when not stable
+      if (!others->insert(name, stable))
         return r.fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
+      Path child{path, name};
       if (!r.skip(&child)) return false;
       continue;
     }

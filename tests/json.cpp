@@ -14,6 +14,10 @@
 using namespace crocket;
 using namespace std::chrono_literals;
 
+// A copied or moved KeySet would hold views into the other set's copies of escaped keys.
+static_assert(!std::is_copy_constructible_v<json::detail::KeySet> && !std::is_move_constructible_v<json::detail::KeySet>);
+static_assert(!std::is_copy_assignable_v<json::detail::KeySet> && !std::is_move_assignable_v<json::detail::KeySet>);
+
 // ---- tiny harness --------------------------------------------------------------
 static int g_failures = 0, g_checks = 0;
 #define CHECK(cond)                                                                   \

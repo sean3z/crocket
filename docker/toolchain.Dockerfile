@@ -18,7 +18,7 @@
 # adding a library does not rebuild the compiler.
 ARG BASE=gcc
 
-FROM ubuntu:26.04 AS gcc
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS gcc
 ENV CROCKET_GCC_PREFIX=/opt/gcc-16.2 \
     DEBIAN_FRONTEND=noninteractive
 COPY dev /tmp/crocket/dev

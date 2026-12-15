@@ -167,6 +167,9 @@ struct Order {
 struct Doc {
   json::Value any;
 };
+struct KeyCounts {
+  std::map<std::string, int> m;
+};
 
 // ---- an app, for the HTTP side ------------------------------------------------------
 
@@ -304,6 +307,130 @@ int main() {
     for (int i = 0; i < 40; ++i) many += std::format("\"k{}\":{},", i, i);
     CHECK(reads<Lenient>(many + "\"a\":1}"));
     CHECK(error_of<Lenient>(many + "\"k39\":1}").code == json::Errc::duplicate_key);
+  }
+
+  section("duplicate keys: escapes, the 16-key switch to a table, and growth");
+  {
+    // A key with an escape is decoded before it is compared, wherever it sits.
+    for (std::string_view doc : {
+             std::string_view(R"({"a":1,"\u0061":2})"),
+             std::string_view(R"({"\u0061":1,"a":2})"),
+             std::string_view(R"({"\u0061":1,"\u0061":2})"),
+             std::string_view(R"({"ab":1,"\u0061b":2})"),
+             std::string_view(R"({"a\"b":1,"a\u0022b":2})"),
+             std::string_view("{\"\xF0\x9F\x9A\x80\":1,\"\\ud83d\\ude80\":2}"),  // a surrogate pair
+             std::string_view(R"({"":1,"":2})"),
+         }) {
+      CHECK(!json::parse(doc));
+      CHECK(json::parse(doc).error().code == json::Errc::duplicate_key);
+      CHECK(error_of<Lenient>(doc).code == json::Errc::duplicate_key);                          // unknown members
+      CHECK(error_of<Lenient>(std::format(R"({{"x":{}}})", doc)).code == json::Errc::duplicate_key);  // skipped
+      CHECK(error_of<KeyCounts>(std::format(R"({{"m":{}}})", doc)).code == json::Errc::duplicate_key);
+    }
+    CHECK(json::parse(R"({"\u0061":1,"b":2,"\u0062c":3})").has_value());
+    auto decoded = json::parse(R"({"\u0061":1,"b\n":2,"\ud83d\ude80":3})");
+    CHECK(decoded.has_value());
+    CHECK_EQ(decoded->as_object()[0].first, std::string("a"));
+    CHECK_EQ(decoded->as_object()[1].first, std::string("b\n"));
+    CHECK_EQ(decoded->as_object()[2].first, std::string("\xF0\x9F\x9A\x80"));
+    // The message names the decoded key, and the position is right after it.
+    auto e = json::parse("{\"a\":1,\n\"\\u0061\":2}").error();
+    CHECK_EQ(e.message, std::string("duplicate key \"a\""));
+    CHECK_EQ(e.line, std::size_t(2));
+    CHECK_EQ(e.column, std::size_t(10));
+    // A struct matches a member spelled with an escape.
+    CHECK_EQ(json::from_string<ByName>(R"({"n\u0061me":"x"})")->name, std::string("x"));
+    CHECK(error_of<ByName>(R"({"name":"x","n\u0061me":"y"})").code == json::Errc::duplicate_key);
+
+    // Every size around the switch at 16 keys and the table's growth (64 slots,
+    // doubled past half full), with the repeat at the first, a middle and the
+    // last earlier key, each plain and escaped.
+    for (int n : {1, 2, 15, 16, 17, 18, 31, 32, 33, 34, 63, 64, 65, 127, 128, 129, 1000}) {
+      std::string plain = "{", escaped = "{";
+      for (int i = 0; i < n; ++i) {
+        plain += std::format("\"k{}\":{},", i, i);
+        escaped += std::format("\"\\u006b{}\":{},", i, i);  // "k<i>", spelled with an escape
+      }
+      json::ReadOptions wide{.max_object_members = 4096};
+      for (const std::string* body : {&plain, &escaped}) {
+        auto ok = json::parse(*body + "\"end\":0}", wide);
+        CHECK(ok.has_value());
+        if (ok) CHECK_EQ(ok->as_object().size(), std::size_t(n + 1));
+        CHECK(reads<Lenient>(*body + "\"end\":0}", wide));
+        CHECK(reads<Doc>(std::format(R"({{"any":{}"end":0}}}})", *body), wide));
+        for (int dup : {0, n / 2, n - 1}) {
+          for (std::string again : {std::format("\"k{}\"", dup), std::format("\"\\u006b{}\"", dup)}) {
+            auto doc = *body + again + ":1}";
+            CHECK(json::parse(doc, wide).error().code == json::Errc::duplicate_key);
+            CHECK(error_of<Lenient>(doc, wide).code == json::Errc::duplicate_key);
+            CHECK(error_of<Lenient>(std::format(R"({{"x":{}}})", doc), wide).code == json::Errc::duplicate_key);
+          }
+        }
+      }
+    }
+  }
+
+  section("an error under an escaped key names the decoded key");
+  {
+    // The key's text is decoded into a buffer the next string reuses: the
+    // pointer must still read "/a" once the value's own strings came after it.
+    auto e = json::parse(R"({"\u0061":{"\u0062":"\u0063","d":tru}})").error();
+    CHECK_EQ(e.pointer, std::string("/a/d"));
+    auto skipped = error_of<Lenient>(R"({"\u0078":{"\u0079":"\u007a","q":tru}})");
+    CHECK_EQ(skipped.pointer, std::string("/x/q"));
+    std::string many = "{";
+    for (int i = 0; i < 20; ++i) many += std::format("\"\\u006b{}\":\"\\u0076\",", i);  // "k<i>":"v"
+    auto deep = json::parse(many + R"("\u006b20":["s",{"t":nul}]})").error();
+    CHECK_EQ(deep.pointer, std::string("/k20/1/t"));
+    auto deep_skip = error_of<Lenient>(many + R"("\u006b20":["s",{"t":nul}]})");
+    CHECK_EQ(deep_skip.pointer, std::string("/k20/1/t"));
+  }
+
+  section("documents: nesting, order and exact sizes");
+  {
+    std::string_view text =
+        R"({"a":[1,[2,3],[],[[4]],{"b":[5,{"c":[]}],"d":{}}],"e":"x","f":[{"g":1},{"h":[true,false,null]}],"i":-0.5})";
+    auto v = json::parse(text);
+    CHECK(v.has_value());
+    std::string out;
+    if (v) json::dump(*v, out);
+    CHECK_EQ(out, std::string(text));
+    // Nested arrays and objects hold exactly their elements; a large outermost
+    // one keeps no more spare room than a vector grown one push at a time.
+    std::string big = "[[1,2,3],";
+    for (int i = 0; i < 1000; ++i) big += std::format("{}{}", i ? "," : "", i);
+    big += ",[" + big.substr(1) + "]]";  // the same again, one level down, after 1,001 siblings
+    auto arr = json::parse(big);
+    CHECK(arr.has_value());
+    if (arr) {
+      const auto& top = arr->as_array();
+      CHECK_EQ(top.size(), std::size_t(1002));
+      CHECK(top.capacity() >= top.size() && top.capacity() <= 2 * top.size());
+      CHECK_EQ(top[0].as_array().capacity(), std::size_t(3));
+      CHECK_EQ(top[1000].as_int(), std::int64_t(999));
+      const auto& inner = top[1001].as_array();
+      CHECK_EQ(inner.size(), std::size_t(1001));
+      CHECK_EQ(inner.capacity(), std::size_t(1001));
+      CHECK_EQ(inner[1000].as_int(), std::int64_t(999));
+    }
+    auto obj = json::parse(R"({"a":1,"b":[1,2,3],"c":{"d":1}})");
+    CHECK(obj.has_value());
+    if (obj) {
+      CHECK_EQ(obj->as_object().capacity(), std::size_t(3));
+      CHECK_EQ(obj->as_object()[1].second.as_array().capacity(), std::size_t(3));
+    }
+    // A failure part way through leaves nothing behind for the next document.
+    CHECK(!json::parse(R"([1,[2,3],{"a":[4,}])"));
+    CHECK(json::parse(R"([1,[2,3],{"a":[4]}])").has_value());
+    // Limits on a document, at the edge.
+    json::ReadOptions lim{.max_depth = 3, .max_object_members = 3, .max_array_elements = 4};
+    CHECK(reads<json::Value>(R"([1,2,3,4])", lim));
+    CHECK_EQ(error_of<json::Value>(R"([1,2,3,4,5])", lim).message, std::string("array has more than 4 elements"));
+    CHECK(reads<json::Value>(R"({"\u0061":1,"b":2,"c":3})", lim));
+    CHECK_EQ(error_of<json::Value>(R"({"\u0061":1,"b":2,"c":3,"d":4})", lim).message,
+             std::string("object has more than 3 members"));
+    CHECK(reads<json::Value>(R"([[{"a":1}]])", lim));
+    CHECK_EQ(error_of<json::Value>(R"([[{"a":[1]}]])", lim).message, std::string("nested deeper than 3 levels"));
   }
 
   section("limits");

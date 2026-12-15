@@ -88,6 +88,14 @@ already exists.
   [docs/STABILITY.md](docs/STABILITY.md)
   ([#66](https://github.com/sean3z/crocket/pull/66)).
 
+### Changed
+- **Fewer allocations in the JSON reader.** The duplicate-key set keeps views
+  into the input and copies only a key that had escapes. `skip()` no longer
+  allocates per member. Arrays and objects are allocated once at their exact
+  size, and scalars are read in place. A ~2 KiB payload parses with 557
+  allocations instead of 1,286. Output and errors are unchanged
+  ([#86](https://github.com/sean3z/crocket/pull/86)).
+
 ## [0.5.3] - 2026-11-27
 
 SIGTERM tears a drained loop down on the thread that owns its sockets, an

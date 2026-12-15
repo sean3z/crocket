@@ -47,6 +47,8 @@
 #include <cmath>
 #include <cstdint>
 #include <expected>
+#include <forward_list>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -313,26 +315,46 @@ struct Path {
 };
 std::string pointer(const Path* p);  // RFC 6901
 
-/// Remembers keys to reject a repeated one; allocates only once used.
+/// Remembers an object's keys to reject a repeated one. Up to 16 keys it
+/// allocates nothing; past that, keys go into an open-addressing table of views.
+/// The set keeps views, not copies: a key that views the input being read
+/// (`stable`) is kept as it is, and any other (a key with escapes, decoded into
+/// the reader's reused buffer) is copied once. Keys compare by their decoded
+/// text, so "a" and "\u0061" are the same key.
 class KeySet {
  public:
-  bool insert(std::string_view k) {
-    if (big_.empty()) {
-      for (auto& s : small_)
-        if (s == k) return false;
-      if (small_.size() < 16) {
-        small_.emplace_back(k);
+  /// False if `k` is already in the set. On success `k` views the set's own
+  /// copy when it was not stable, so it stays valid as long as the set.
+  bool insert(std::string_view& k, bool stable) {
+    if (table_.empty()) {
+      for (std::size_t i = 0; i < n_; ++i)
+        if (small_[i].view() == k) return false;
+      if (n_ < kSmall) {
+        if (!stable) k = keep(k);
+        small_[n_++] = {k.data(), k.size()};
         return true;
       }
-      big_.insert(std::make_move_iterator(small_.begin()), std::make_move_iterator(small_.end()));
-      small_.clear();
     }
-    return big_.emplace(k).second;
+    return insert_table(k, stable);
   }
 
  private:
-  std::vector<std::string> small_;
-  std::unordered_set<std::string> big_;
+  std::string_view keep(std::string_view k);
+  bool insert_table(std::string_view& k, bool stable);
+  void rehash(std::size_t slots);
+
+  // Not std::string_view: that would zero all 16 slots each time a set is made,
+  // and one is made for every object read. Only the first n_ are ever read.
+  struct Key {
+    const char* data;
+    std::size_t size;
+    std::string_view view() const { return {data, size}; }
+  };
+  static constexpr std::size_t kSmall = 16;
+  Key small_[kSmall];
+  std::size_t n_ = 0;                     // keys in small_, or in table_ once it exists
+  std::vector<std::string_view> table_;   // linear probing; an empty slot has data() == nullptr
+  std::forward_list<std::string> owned_;  // copies of keys that were not stable
 };
 
 bool valid_email(std::string_view s);
@@ -363,6 +385,12 @@ class Reader {
   /// The next byte (after ws()), or '\0' at the end.
   char peek() const { return p_ != end_ ? *p_ : '\0'; }
   bool at_end() const { return p_ == end_; }
+  /// Whether `s` lies inside the text being read: true for what string()
+  /// returns when there were no escapes, false for its reused buffer.
+  bool in_input(std::string_view s) const {
+    std::less<const char*> before;
+    return !before(s.data(), begin_) && !before(end_, s.data() + s.size());
+  }
 
   bool null(const Path* path);
   bool boolean(bool& out, const Path* path);
@@ -1126,7 +1154,7 @@ bool read_struct(Reader& r, T& out, const Path* path, std::string_view tag_field
   if (r.peek() != '{') return r.mismatch(path, "object");
   if (!r.begin_object(path)) return false;
   std::bitset<N> seen;
-  KeySet others;  // unknown keys, to reject a repeated one
+  std::optional<KeySet> others;  // unknown keys, to reject a repeated one; made at the first
   std::string_view key;
   std::size_t n = 0, hint = 0;
   while (true) {
@@ -1140,15 +1168,21 @@ bool read_struct(Reader& r, T& out, const Path* path, std::string_view tag_field
       for (std::size_t i = 0; i < N; ++i)
         if (names[i] == key) { idx = i; break; }
     if (idx == N) {
-      std::string unknown(key);  // skip() reuses the buffer `key` may point into
-      Path child{path, unknown};
+      // skip() reuses the buffer `key` points into when it had escapes: copy it then.
+      const bool stable = r.in_input(key);
+      std::string unknown;
+      if (!stable) unknown.assign(key);
+      std::string_view name = stable ? key : std::string_view(unknown);
+      Path child{path, name};
       if (!tag_field.empty() && key == tag_field) {
         if (!r.skip(&child)) return false;
         continue;
       }
       if (deny_unknown || r.options().deny_unknown_fields)
         return r.fail(Errc::unknown_field, &child, "unknown field \"" + std::string(key) + "\"");
-      if (!others.insert(key)) return r.fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
+      if (!others) others.emplace();
+      if (std::string_view kept = name; !others->insert(kept, stable))
+        return r.fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
       if (!r.skip(&child)) return false;
       continue;
     }

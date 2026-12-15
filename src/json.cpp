@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <cstring>
+#include <utility>
 
 namespace crocket::json {
 namespace {
@@ -569,9 +570,9 @@ bool Reader::skip(const Path* path) {
       while (true) {
         int k = next_member(key, n, path);
         if (k <= 0) return k == 0;
-        if (!keys.insert(key)) return fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
-        std::string name(key);
-        Path child{path, name};
+        if (!keys.insert(key, in_input(key)))
+          return fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
+        Path child{path, key};  // the input or the set's copy: both outlive the member
         if (!skip(&child)) return false;
       }
     }
@@ -588,7 +589,37 @@ bool Reader::skip(const Path* path) {
 
 namespace detail {
 
-bool read_value(Reader& r, Value& out, const Path* path) {
+namespace {
+
+/// Elements and members of the containers being read, at every depth. A
+/// container's children collect here and move into its own vector when it
+/// closes (take()), instead of growing one vector per container.
+struct ValueStacks {
+  std::vector<Value> elements;
+  std::vector<std::pair<std::string, Value>> members;
+};
+
+/// The children above `base`, as their container's own vector. A large container
+/// with nothing under it takes the stack's buffer as it is, so a big document is
+/// not held twice, when that buffer has no more spare room than growing its own
+/// vector would have left (at most its size again). Any other gets a vector of
+/// exactly its size.
+template <class V>
+V take(V& stack, std::size_t base) {
+  constexpr std::size_t kTakeWhole = 64;
+  if (base == 0 && stack.size() >= kTakeWhole && stack.capacity() <= 2 * stack.size())
+    return std::exchange(stack, V{});
+  auto first = stack.begin() + std::ptrdiff_t(base);
+  V out(std::make_move_iterator(first), std::make_move_iterator(stack.end()));
+  stack.erase(first, stack.end());
+  return out;
+}
+
+/// Whether the value at the reader is an array or an object: reading one pushes
+/// onto the stacks, so it must not be read into a slot of them.
+bool nests(const Reader& r) { return r.peek() == '[' || r.peek() == '{'; }
+
+bool read_value(Reader& r, Value& out, const Path* path, ValueStacks& st) {
   switch (r.peek()) {
     case 'n': out = nullptr; return r.null(path);
     case 't': case 'f': {
@@ -605,21 +636,27 @@ bool read_value(Reader& r, Value& out, const Path* path) {
     }
     case '[': {
       if (!r.begin_array(path)) return false;
-      Array arr;
+      const std::size_t base = st.elements.size();
       std::size_t n = 0;
       while (true) {
         int k = r.next_element(n, path);
         if (k < 0) return false;
         if (k == 0) break;
         Path child{path, {}, n - 1, true};
-        if (!read_value(r, arr.emplace_back(), &child)) return false;
+        if (!nests(r)) {  // a scalar leaves the stack alone: read it in place
+          if (!read_value(r, st.elements.emplace_back(), &child, st)) return false;
+          continue;
+        }
+        Value v;  // not in place: reading it grows the stack
+        if (!read_value(r, v, &child, st)) return false;
+        st.elements.push_back(std::move(v));
       }
-      out = std::move(arr);
+      out = take(st.elements, base);
       return true;
     }
     case '{': {
       if (!r.begin_object(path)) return false;
-      Object obj;
+      const std::size_t base = st.members.size();
       KeySet keys;
       std::string_view key;
       std::size_t n = 0;
@@ -627,12 +664,18 @@ bool read_value(Reader& r, Value& out, const Path* path) {
         int k = r.next_member(key, n, path);
         if (k < 0) return false;
         if (k == 0) break;
-        if (!keys.insert(key)) return r.fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
-        auto& [name, v] = obj.emplace_back(std::string(key), Value{});
-        Path child{path, name};
-        if (!read_value(r, v, &child)) return false;
+        if (!keys.insert(key, r.in_input(key)))
+          return r.fail(Errc::duplicate_key, path, "duplicate key \"" + std::string(key) + "\"");
+        Path child{path, key};  // the input or the set's copy: both outlive the member
+        if (!nests(r)) {
+          if (!read_value(r, st.members.emplace_back(std::string(key), Value{}).second, &child, st)) return false;
+          continue;
+        }
+        Value v;
+        if (!read_value(r, v, &child, st)) return false;
+        st.members.emplace_back(std::string(key), std::move(v));
       }
-      out = std::move(obj);
+      out = take(st.members, base);
       return true;
     }
     default: {
@@ -652,6 +695,45 @@ bool read_value(Reader& r, Value& out, const Path* path) {
       return true;
     }
   }
+}
+
+}  // namespace
+
+bool read_value(Reader& r, Value& out, const Path* path) {
+  ValueStacks st;
+  return read_value(r, out, path, st);
+}
+
+std::string_view KeySet::keep(std::string_view k) { return owned_.emplace_front(k); }
+
+void KeySet::rehash(std::size_t slots) {
+  std::vector<std::string_view> old(slots);
+  old.swap(table_);
+  const std::size_t mask = slots - 1;
+  auto put = [&](std::string_view s) {
+    std::size_t i = std::hash<std::string_view>{}(s) & mask;
+    while (table_[i].data()) i = (i + 1) & mask;
+    table_[i] = s;
+  };
+  if (old.empty()) {
+    for (std::size_t i = 0; i < n_; ++i) put(small_[i].view());
+  } else {
+    for (auto s : old)
+      if (s.data()) put(s);
+  }
+}
+
+bool KeySet::insert_table(std::string_view& k, bool stable) {
+  if (table_.empty()) rehash(64);  // the 16 keys in small_ move in
+  std::size_t mask = table_.size() - 1;
+  std::size_t i = std::hash<std::string_view>{}(k) & mask;
+  for (; table_[i].data(); i = (i + 1) & mask)
+    if (table_[i] == k) return false;
+  if (!stable) k = keep(k);
+  if (!k.data()) k = std::string_view("", 0);  // a null view would read as an empty slot
+  table_[i] = k;
+  if (++n_ * 2 > table_.size()) rehash(table_.size() * 2);  // at most half full
+  return true;
 }
 
 }  // namespace detail

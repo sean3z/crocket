@@ -96,6 +96,13 @@ already exists.
   allocations instead of 1,286. Output and errors are unchanged
   ([#86](https://github.com/sean3z/crocket/pull/86)).
 
+### Removed
+- **`./dev bench --vs-rocket`.** `bench/rocket` (Rocket 0.5) and the `--vs-rocket`
+  option are gone. Cross-framework comparisons live in
+  [crocket-bench](https://github.com/sean3z/crocket-bench), and the published
+  results are at [crocket.dev/benchmarks](https://crocket.dev/benchmarks/)
+  ([#85](https://github.com/sean3z/crocket/pull/85)).
+
 ## [0.5.3] - 2026-11-27
 
 SIGTERM tears a drained loop down on the thread that owns its sockets, an

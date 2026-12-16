@@ -617,7 +617,7 @@ The return type is the response. Built-in responders:
 
 | Return type | Response |
 |---|---|
-| `std::string`, `std::string_view`, `const char*` | 200 `text/plain` |
+| `std::string`, `std::string_view`, `const char*` | 200 `text/plain; charset=utf-8` |
 | A struct `T`, `std::vector<T>`, any JSON-encodable value | 200 `application/json`, as if wrapped in `Json<T>` |
 | `Json<T>` | 200 `application/json`, explicitly |
 | `Proto<T>` | 200 `application/x-protobuf` (the [protobuf](#grpc-and-protobuf) encoding of `T`) |

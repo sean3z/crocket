@@ -88,6 +88,14 @@ already exists.
   [docs/STABILITY.md](docs/STABILITY.md)
   ([#66](https://github.com/sean3z/crocket/pull/66)).
 
+### Changed
+- **Fewer allocations in the JSON reader.** The duplicate-key set keeps views
+  into the input and copies only a key that had escapes. `skip()` no longer
+  allocates per member. Arrays and objects are allocated once at their exact
+  size, and scalars are read in place. A ~2 KiB payload parses with 557
+  allocations instead of 1,286. Output and errors are unchanged
+  ([#86](https://github.com/sean3z/crocket/pull/86)).
+
 ### Removed
 - **`./dev bench --vs-rocket`.** `bench/rocket` (Rocket 0.5) and the `--vs-rocket`
   option are gone. Cross-framework comparisons live in

@@ -189,6 +189,28 @@ static bool wait_until(auto pred) {
   return pred();
 }
 
+// Joined threads can still be visible in /proc for a moment, especially under
+// a sanitizer. A thread that is still there after the wait has leaked.
+static void check_threads(int before) {
+  bool ok = count_threads() == before || wait_until([&] { return count_threads() == before; });
+  if (!ok) {
+    std::fprintf(stderr, "    threads %d -> %d\n", before, count_threads());
+    if (DIR* dir = ::opendir("/proc/self/task")) {
+      while (dirent* ent = ::readdir(dir)) {
+        if (ent->d_name[0] == '.') continue;
+        std::string path = std::string("/proc/self/task/") + ent->d_name + "/comm";
+        if (std::FILE* f = std::fopen(path.c_str(), "r")) {
+          char comm[64] = {};
+          if (std::fgets(comm, sizeof comm, f)) std::fprintf(stderr, "    task %s %s", ent->d_name, comm);
+          std::fclose(f);
+        }
+      }
+      ::closedir(dir);
+    }
+  }
+  CHECK(ok);
+}
+
 // Constructor failure, with the libpqxx error text. False when it does not throw
 // broken_connection (including when it does not throw at all).
 static bool startup_fails(const std::string& url, unsigned n, std::string& message) {
@@ -244,7 +266,10 @@ struct StartupProxy {
     socklen_t len = sizeof addr;
     ::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &len);
     this->port = ntohs(addr.sin_port);
-    accept_thread = std::thread([this] { accept_loop(); });
+    // The accept thread keeps its own copy. The destructor closes `listen_fd`
+    // while that thread may still be in select, and must not race on the member.
+    int fd = listen_fd;
+    accept_thread = std::thread([this, fd] { accept_loop(fd); });
   }
 
   ~StartupProxy() {
@@ -262,14 +287,15 @@ struct StartupProxy {
   StartupProxy(const StartupProxy&) = delete;
   StartupProxy& operator=(const StartupProxy&) = delete;
 
-  void accept_loop() {
+  void accept_loop(int fd) {
     while (!stop.load()) {
       fd_set fds;
       FD_ZERO(&fds);
-      FD_SET(listen_fd, &fds);
+      FD_SET(fd, &fds);
       timeval tv{0, 50'000};
-      if (::select(listen_fd + 1, &fds, nullptr, nullptr, &tv) <= 0) continue;
-      int conn = ::accept(listen_fd, nullptr, nullptr);
+      if (::select(fd + 1, &fds, nullptr, nullptr, &tv) <= 0) continue;
+      if (stop.load()) break;
+      int conn = ::accept(fd, nullptr, nullptr);
       if (conn < 0) continue;
       std::lock_guard lk(mu);
       workers.emplace_back([this, conn] { handle(conn); });
@@ -613,7 +639,7 @@ static int run() {
     std::fprintf(stderr, "    %s\n", msg.c_str());
     CHECK(contains(msg, "password authentication failed"));
     CHECK(elapsed < std::chrono::seconds(5));
-    CHECK(count_threads() == threads);
+    check_threads(threads);
     CHECK(count_fds() == fds);
     CHECK(wait_until([&] { return backends_now() == backends_before; }));
   }
@@ -638,7 +664,7 @@ static int run() {
       CHECK(contains(msg, "Connection refused"));
       CHECK(elapsed < std::chrono::seconds(5));
     }
-    CHECK(count_threads() == threads);
+    check_threads(threads);
     CHECK(count_fds() == fds);
   }
 
@@ -664,7 +690,7 @@ static int run() {
       CHECK(wait_until([&] { return proxy.upstreams.load() == 0; }));
       CHECK(wait_until([&] { return backends_now() == backends_before; }));
     }
-    CHECK(count_threads() == threads);
+    check_threads(threads);
     CHECK(count_fds() == fds);
   }
 

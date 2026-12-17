@@ -50,13 +50,10 @@ if [ -f "$WORK/crocket/libcrocket_auth.a" ]; then
 fi
 libs+=(-lssl -lcrypto)
 
-# h2 and jwt are left out of the pull-request run. The h2 target checks that
-# its server answers a health request, which failed now and then on a loaded
-# machine without an input that reproduces it. The jwt target reports "the
-# verifier echoed the token" for inputs that are part of its fixed error
-# message, such as "d bearer" in "invalid bearer token". ./dev fuzz still runs
-# both.
-targets="json json_typed proto query route request"
+# h2 is left out of the pull-request run. The h2 target checks that its server
+# answers a health request, which failed now and then on a loaded machine
+# without an input that reproduces it. ./dev fuzz still runs h2.
+targets="json json_typed proto query route request jwt"
 
 for target in $targets; do
   "$gcc_bin/g++-16.2" -std=c++26 -freflection -O2 -g $sanitizer_flags -Itests/fuzz \

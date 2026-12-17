@@ -1,0 +1,38 @@
+# ClusterFuzzLite: builds crocket's fuzz targets (tests/fuzz) as libFuzzer
+# binaries with GCC 16.2 and AddressSanitizer (.clusterfuzzlite/) and fuzzes
+# each pull request for a bounded time. The longer weekly run with crocket's
+# own driver is fuzz.yml. Scorecard's Fuzzing check looks for
+# .clusterfuzzlite/Dockerfile.
+name: ClusterFuzzLite
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clusterfuzzlite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: c++
+          sanitizer: address
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          sanitizer: address
+          mode: code-change
+          fuzz-seconds: 600
+          github-token: ${{ secrets.GITHUB_TOKEN }}

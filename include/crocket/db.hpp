@@ -595,8 +595,9 @@ std::int64_t Query<T>::count() {
 }
 
 /// The connection pool, managed once: `.manage(db::Pool(cfg.database))`.
-/// Opens pool_size connections at startup (and throws if it cannot); GET
-/// /readyz checks one with `select 1`.
+/// Opens pool_size connections at startup, concurrently, and throws if it
+/// cannot. Connections that did open are closed before that exception leaves.
+/// GET /readyz checks one with `select 1`.
 class Pool {
  public:
   static constexpr bool crocket_may_block = true;  // handlers taking Db& stay on workers

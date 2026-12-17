@@ -1474,8 +1474,9 @@ libpqxx 7.10 and 8.x both work; CI tests each.
 `-DCROCKET_PG=OFF` skips it and `-DCROCKET_PG=ON` makes a missing libpqxx an error.
 Programs that link only `crocket::crocket` are unaffected. Handlers name `Db&`, never
 the backend. Another backend is not in this tree.
-`db::Pool` opens `pool_size` connections when it is constructed and throws if it
-cannot, so a database that is down at startup stops the process. After that,
+`db::Pool` opens `pool_size` connections concurrently when it is constructed and throws if it
+cannot, so a database that is down at startup stops the process. Any connection that did
+open is closed before the exception leaves the constructor. After that,
 `GET /readyz` runs `select 1` and returns 503 while the check fails or while the
 server is draining. A handler that cannot check out a connection gets 503 `db.busy`.
 

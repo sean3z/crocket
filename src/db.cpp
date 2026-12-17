@@ -6,11 +6,13 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <deque>
+#include <exception>
 #include <mutex>
+#include <thread>
 
 namespace crocket::db {
 namespace detail {
@@ -195,6 +197,55 @@ const std::string* Connection::prepare(const std::string& sql) {
   return &dynamic.emplace(sql, std::move(name)).first->second;
 }
 
+namespace {
+
+// One thread per connection, up to this many. Connecting is a round trip
+// (more with TLS), not CPU work, so the cap follows the pool rather than
+// the core count. Past it, the rest start as earlier attempts finish.
+constexpr std::size_t kStartupParallel = 32;
+
+// Opens `n` connections together. The first failure stops new attempts.
+// Attempts already running are joined, every connection that did open is
+// closed, and that first error is rethrown unchanged.
+auto open_connections(std::size_t n, const std::string& url) -> std::vector<Connection> {
+  std::vector<std::unique_ptr<Connection>> opened(n);
+  std::mutex error_mu;
+  std::exception_ptr error;
+  std::atomic<bool> stop{false};
+  std::atomic<std::size_t> next{0};
+
+  auto worker = [&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      auto i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= n) return;
+      try {
+        opened[i] = std::make_unique<Connection>(url);
+      } catch (...) {
+        stop.store(true, std::memory_order_release);
+        std::lock_guard lk(error_mu);
+        if (!error) error = std::current_exception();
+        return;
+      }
+    }
+  };
+
+  {
+    std::vector<std::jthread> threads;
+    auto workers = std::min(n, kStartupParallel);
+    threads.reserve(workers);
+    for (std::size_t i = 0; i < workers; ++i) threads.emplace_back(worker);
+  }
+
+  if (error) std::rethrow_exception(error);
+
+  std::vector<Connection> out;
+  out.reserve(n);
+  for (auto& c : opened) out.push_back(std::move(*c));
+  return out;
+}
+
+}  // namespace
+
 }  // namespace detail
 
 // ---- Db ------------------------------------------------------------------------------
@@ -270,6 +321,11 @@ pqxx::result Db::exec_dynamic(pqxx::connection& c, detail::Connection& pc, const
 
 Pool::Pool(const DatabaseConfig& cfg) {
   std::string url = cfg.url;
+  auto n = std::size_t{cfg.pool_size ? cfg.pool_size : 1};
+  // The factory below only moves connections that are already open. It runs
+  // during Pool's constructor and is not stored.
+  auto opened = detail::open_connections(n, url);
+  std::size_t next = 0;
   crocket::Pool<detail::Connection>::Options o;
   o.max_wait = cfg.pool_wait;
   o.health = [](detail::Connection& c) {
@@ -283,7 +339,7 @@ Pool::Pool(const DatabaseConfig& cfg) {
     }
   };
   state_ = std::make_shared<detail::PoolState>(
-      cfg.pool_size ? cfg.pool_size : 1, [url] { return detail::Connection(url); }, std::move(o));
+      n, [&]() -> detail::Connection { return std::move(opened[next++]); }, std::move(o));
   {
     auto& r = detail::registry();
     std::lock_guard lk(r.mu);

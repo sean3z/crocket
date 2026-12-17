@@ -1,16 +1,54 @@
 name: Installed consumer
 
 on:
-  push:
-    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
   packages: read
 
 jobs:
+  # Docs-only pull requests (only **.md and docs/** changed) skip the builds
+  # below. This is a job rather than a paths-ignore filter so the required
+  # checks still run and report success instead of staying pending.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Look for changes outside Markdown and docs/
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/changed.txt"
+          echo "Changed files:"
+          cat "$RUNNER_TEMP/changed.txt"
+          if grep -qvE '(^|/)[^/]*\.md$|^docs/' "$RUNNER_TEMP/changed.txt"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "Only Markdown and docs/ changed; the build jobs report success without building."
+          fi
+
   installed-consumer:
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # Same image as ci.yml: Ubuntu 26.04, GCC 16.2, libpqxx, h2o's build dependencies.
     container:
@@ -22,9 +60,17 @@ jobs:
     env:
       CCACHE_DIR: /github/home/.cache/ccache
     steps:
+      - name: Change detection must succeed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "The changes job did not succeed (${{ needs.changes.result }})."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
 
       - name: Restore ccache
+        if: needs.changes.outputs.code == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /github/home/.cache/ccache
@@ -32,6 +78,7 @@ jobs:
           restore-keys: ccache-consumer-
 
       - name: Build and install crocket
+        if: needs.changes.outputs.code == 'true'
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
@@ -58,6 +105,7 @@ jobs:
           fi
 
       - name: Configure, build, and run a find_package consumer
+        if: needs.changes.outputs.code == 'true'
         run: |
           cmake -S tests/consumer -B consumer -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
@@ -74,6 +122,7 @@ jobs:
           ./consumer/consumer_pg
 
       - name: The pg component is absent when crocket was built without it
+        if: needs.changes.outputs.code == 'true'
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \

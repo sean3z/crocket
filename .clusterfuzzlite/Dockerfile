@@ -22,11 +22,19 @@ RUN ln -sfn libsframe.so.3.0.0 /usr/lib/x86_64-linux-gnu/libsframe.so.3 && ldcon
 ENV PATH=/opt/binutils:$PATH
 # The builder has no zlib headers, which h2o looks for, and no Ninja. Its
 # CMake 3.29 does not know the CXX26 dialect that crocket's linker check asks
-# for, so a newer CMake is installed from PyPI.
+# for, so CMake 4.2.3 and the libraries it needs come from the toolchain image.
+COPY --from=toolchain /usr/bin/cmake /usr/local/bin/cmake
+COPY --from=toolchain /usr/share/cmake-4.2 /usr/local/share/cmake-4.2
+COPY --from=toolchain /usr/lib/x86_64-linux-gnu/libarchive.so.13.8.5 /usr/lib/x86_64-linux-gnu/librhash.so.1.4.6 /usr/lib/x86_64-linux-gnu/libuv.so.1.0.0 /usr/lib/x86_64-linux-gnu/libjsoncpp.so.1.9.6 /usr/lib/x86_64-linux-gnu/libxml2.so.16.1.2 /usr/lib/x86_64-linux-gnu/
+RUN ln -sfn libarchive.so.13.8.5 /usr/lib/x86_64-linux-gnu/libarchive.so.13 \
+ && ln -sfn librhash.so.1.4.6 /usr/lib/x86_64-linux-gnu/librhash.so.1 \
+ && ln -sfn libuv.so.1.0.0 /usr/lib/x86_64-linux-gnu/libuv.so.1 \
+ && ln -sfn libjsoncpp.so.1.9.6 /usr/lib/x86_64-linux-gnu/libjsoncpp.so.26 \
+ && ln -sfn libxml2.so.16.1.2 /usr/lib/x86_64-linux-gnu/libxml2.so.16 \
+ && ldconfig
 RUN apt-get update -q \
  && apt-get install -y -q --no-install-recommends zlib1g-dev ninja-build \
- && rm -rf /var/lib/apt/lists/* \
- && pip3 install --no-cache-dir cmake==4.2.3
+ && rm -rf /var/lib/apt/lists/*
 COPY . $SRC/crocket
 WORKDIR $SRC/crocket
 COPY .clusterfuzzlite/build.sh $SRC/build.sh

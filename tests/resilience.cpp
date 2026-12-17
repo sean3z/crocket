@@ -149,8 +149,20 @@ int finish(Child& c, int signal) {
     std::fprintf(stderr, "  memory error on shutdown:\n%s\n", log.c_str());
     return -1;
   }
-  if (!WIFEXITED(status)) return -1;
-  return WEXITSTATUS(status);
+  int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  // The server's stderr goes to its own file, so a failed shutdown check would
+  // otherwise show only the exit code. Print how it ended and what it logged.
+  if (rc != 0) {
+    if (WIFEXITED(status)) {
+      std::fprintf(stderr, "  server exited with %d\n", WEXITSTATUS(status));
+    } else if (WIFSIGNALED(status)) {
+      std::fprintf(stderr, "  server killed by signal %d\n", WTERMSIG(status));
+    } else {
+      std::fprintf(stderr, "  server ended with status 0x%x\n", static_cast<unsigned>(status));
+    }
+    std::fprintf(stderr, "  server log:\n%s\n", log.c_str());
+  }
+  return rc;
 }
 
 int connect_port(std::uint16_t port) {

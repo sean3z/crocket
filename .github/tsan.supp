@@ -2,3 +2,8 @@
 # own thread; ThreadSanitizer does not see OpenSSL's atomics and aborts in
 # SSL_CTX_free during a certificate reload.
 race:SSL_CTX_free
+
+# h2o calls ptls_log_init_conn_state on every accept, and that calls RAND_bytes.
+# When two event loops accept at the same time, ThreadSanitizer reports a race
+# inside libcrypto (not instrumented) and the server exits with 66.
+race:ptls_log_init_conn_state

@@ -1,0 +1,134 @@
+# Line, branch and function coverage of src/ and include/crocket, with the full
+# test suite built with gcov. Runs weekly on main and on demand, not on pull
+# requests.
+name: Coverage
+
+on:
+  schedule:
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: coverage
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/sean3z/crocket-toolchain:gcc-16.2-pg
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: crocket
+          POSTGRES_PASSWORD: crocket
+          POSTGRES_DB: crocket_test
+        options: >-
+          --health-cmd "pg_isready -U crocket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CCACHE_DIR: /github/home/.cache/ccache-coverage
+      CROCKET_TEST_DATABASE_URL: postgresql://crocket:crocket@postgres:5432/crocket_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /github/home/.cache/ccache-coverage
+          key: ccache-coverage-${{ github.sha }}
+          restore-keys: ccache-coverage-
+
+      - name: Install gcovr
+        run: |
+          set -euo pipefail
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3 gcovr
+
+      - name: Build and test with gcov
+        run: |
+          set -euo pipefail
+          # atomic: auth and client run the h2o thread beside the test thread.
+          # Plain gcov counter updates race. h2o is C and is outside the
+          # reported coverage, so it is not instrumented.
+          flags="--coverage -fprofile-update=atomic -fprofile-abs-path -O0 -g"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=/opt/gcc-16.2/bin/gcc-16.2 \
+            -DCMAKE_CXX_COMPILER=/opt/gcc-16.2/bin/g++-16.2 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_C_FLAGS="-O0 -g" \
+            -DCMAKE_CXX_FLAGS="$flags" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage -fprofile-update=atomic" \
+            -DCROCKET_BUILD_TESTS=ON -DCROCKET_BUILD_EXAMPLES=ON
+          cmake --build build
+          ulimit -s unlimited || ulimit -s 65536
+          set +e
+          ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            apt-get install -y -q --no-install-recommends gdb
+            for name in crocket_auth_test crocket_client_test; do
+              bin=$(find build -type f -name "$name" -perm -111 | head -n 1)
+              if [ -n "$bin" ]; then
+                echo "=== gdb $name ==="
+                gdb -batch -ex 'set pagination off' -ex run -ex bt --args "$bin" || true
+              fi
+            done
+          fi
+          exit "$rc"
+
+      - name: Coverage report
+        run: |
+          set -euo pipefail
+          gcov=""
+          for candidate in /opt/gcc-16.2/bin/gcov-16.2 /opt/gcc-16.2/bin/gcov; do
+            if [ -x "$candidate" ]; then gcov=$candidate; break; fi
+          done
+          if [ -z "$gcov" ]; then
+            echo "::error::gcov not found under /opt/gcc-16.2/bin"
+            ls /opt/gcc-16.2/bin
+            exit 1
+          fi
+          mkdir -p coverage
+          gcovr --root "$GITHUB_WORKSPACE" --object-directory build \
+            --gcov-executable "$gcov" \
+            --filter 'src/' --filter 'include/crocket/' \
+            --txt coverage/summary.txt \
+            --html-details coverage/index.html \
+            --lcov coverage/coverage.lcov \
+            --print-summary | tee coverage/short.txt
+          lines=$(sed -n 's/^lines: .* out of \([0-9]*\).*/\1/p' coverage/short.txt)
+          if [[ -z $lines || $lines == 0 ]]; then
+            echo "::error::gcovr counted no lines in src/ and include/crocket"
+            exit 1
+          fi
+          {
+            echo "### Coverage"
+            echo
+            echo "Line, branch, and function coverage of \`src/\` and \`include/crocket/\`. Tests and the pinned h2o sources are not in the percentage."
+            echo
+            echo '```'
+            grep -E '^(lines|branches|functions):' coverage/short.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

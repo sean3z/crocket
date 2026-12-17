@@ -47,13 +47,14 @@ struct ApiError {
 
 namespace json {
 /// Limits and strictness for reading JSON. Config::json sets them for every
-/// Json<T> body; exceeding a limit is 422 json.limit_exceeded.
+/// Json<T> body; exceeding a limit is 422 json.limit_exceeded. Auth<T> claim
+/// reads use the same limits and ignore `deny_unknown_fields`.
 struct ReadOptions {
   std::size_t max_depth = 64;                  // nested arrays and objects
   std::size_t max_string_bytes = 1 << 20;      // one string or key, after unescaping
   std::size_t max_object_members = 1024;       // members of one object
   std::size_t max_array_elements = 100'000;    // elements of one array
-  bool deny_unknown_fields = false;            // as if every struct had [[= json::deny_unknown_fields]]
+  bool deny_unknown_fields = false;            // Json<T> bodies, as if each struct had [[= json::deny_unknown_fields]]
 };
 }  // namespace json
 

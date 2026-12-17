@@ -220,6 +220,8 @@ bool verify_hmac(std::string_view secret, std::string_view alg, std::string_view
 }
 
 std::expected<std::shared_ptr<const KeySet>, std::string> parse_jwks(std::string_view json) {
+  // External document, parsed as a value. x5c, x5t and the rest are kept and
+  // not used. Config::json.deny_unknown_fields is a request-body setting.
   auto doc = json::parse(json);
   if (!doc) return std::unexpected("jwks is not JSON");
   auto* keys = doc->find("keys");

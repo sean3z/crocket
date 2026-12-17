@@ -144,7 +144,7 @@ struct Config {
   AuthConfig auth = {};
   DatabaseConfig database = {};
   bool debug_routes = false;  // expose GET /__routes
-  json::ReadOptions json = {};  // limits for Json<T> bodies
+  json::ReadOptions json = {};  // limits for Json<T> bodies and Auth<T> claims; deny_unknown_fields is bodies only
   /// Run a plain-function route on the event loops once it has proved fast
   /// (1,000 runs in a row under 100 us), and back on workers when it turns out
   /// to block there (one run over 50 ms, or 8 over 1 ms within a second). Off:

@@ -369,6 +369,99 @@ fuzz::Register request_target{{
 
 #ifdef CROCKET_HAS_AUTH
 namespace {
+
+// Constant message and detail strings from src/auth/jwt.cpp, plus the fixed
+// brackets around a key id ("kid " + kid + " not in JWKS"). A newline only
+// joins the message to the detail. A new constant error belongs in this list:
+// an input that merely sits inside it is not a leak.
+constexpr std::string_view kFixedErrorText[] = {
+    "invalid bearer token",
+    "token expired",
+    "token not yet valid",
+    "unknown signing key",
+    "header is not base64url",
+    "header is not a JSON object",
+    "unsupported crit header",
+    "missing alg",
+    "algorithm is not allowed",
+    "bad typ",
+    "unsupported typ",
+    "bad kid",
+    "signature is not base64url",
+    "hmac secret is not configured",
+    "signature verification failed",
+    "signing keys are not loaded",
+    "signing key does not match alg",
+    "no signing key for this algorithm",
+    "payload is not base64url",
+    "payload is not a JSON object",
+    "issuer does not match",
+    "audience does not match",
+    "exp is not a time",
+    "exp is past",
+    "nbf is not a time",
+    "nbf is in the future",
+    "iat is not a time",
+    "iat is in the future",
+    "missing subject",
+    "token is too long",
+    "token is malformed",
+    "token is not three base64url segments",
+    "kid ",
+    " not in JWKS",
+};
+
+constexpr std::string_view kTokenSentinel = "SENTINELcrocketauth9f3a7c";
+
+// What `leaked` reflects of `in`. A whole input of eight bytes or more counts
+// only when a byte of that match sits outside the fixed wording above: "d bearer"
+// is eight bytes of "invalid bearer token", and that constant is not a copy of
+// the token. The sentinel still counts wherever it appears.
+enum class Echo { none, token, sentinel };
+
+Echo echo_of(std::string_view in, std::string_view leaked) {
+  if (in.size() >= 8 && leaked.find(in) != std::string_view::npos) {
+    std::string fixed(leaked.size(), '\0');
+    for (std::size_t i = 0; i < leaked.size(); ++i)
+      if (leaked[i] == '\n') fixed[i] = 1;
+    for (auto phrase : kFixedErrorText) {
+      for (std::size_t pos = 0; (pos = leaked.find(phrase, pos)) != std::string_view::npos; ++pos)
+        for (std::size_t i = 0; i < phrase.size(); ++i) fixed[pos + i] = 1;
+    }
+    for (std::size_t pos = 0; (pos = leaked.find(in, pos)) != std::string_view::npos; ++pos)
+      for (std::size_t i = 0; i < in.size(); ++i)
+        if (!fixed[pos + i]) return Echo::token;
+  }
+  if (in.find(kTokenSentinel) != std::string_view::npos && leaked.find(kTokenSentinel) != std::string_view::npos)
+    return Echo::sentinel;
+  return Echo::none;
+}
+
+void jwt_echo_checks() {
+  auto expect = [](Echo want, std::string_view in, std::string_view leaked, std::string_view why) {
+    if (echo_of(in, leaked) != want) fuzz::fail(why);
+  };
+  constexpr std::string_view not_a_token = "invalid bearer token\ntoken is not three base64url segments";
+  expect(Echo::none, "d bearer", not_a_token, "fixed error text looked like an echoed token");
+  expect(Echo::none, "bearer token", not_a_token, "fixed error text looked like an echoed token");
+  expect(Echo::none, "token\ntoken", not_a_token, "the join between message and detail looked like an echoed token");
+  expect(Echo::none, not_a_token, not_a_token, "a constant error looked like an echoed token");
+  constexpr std::string_view unknown_key = "unknown signing key\nkid abcdefghij not in JWKS";
+  expect(Echo::none, " signing k", unknown_key, "the unknown-key wording looked like an echoed token");
+  expect(Echo::none, " not in JWKS", unknown_key, "the unknown-key wording looked like an echoed token");
+  // The first "d bearer" is the constant message. The second was copied from the input.
+  expect(Echo::token, "d bearer", "invalid bearer token\nd bearer", "a copied token was not flagged");
+  constexpr std::string_view copied = "eyJhbGciOiJSUzI1NiJ9.payload.signature";
+  const std::string copied_detail = std::string("invalid bearer token\n") + std::string(copied);
+  expect(Echo::token, copied, copied_detail, "a copied token was not flagged");
+  expect(Echo::token, "abcdefghij", unknown_key, "a key id copied into the error was not flagged");
+
+  const std::string raw = std::string("hdr.") + std::string(kTokenSentinel) + ".sig";
+  const std::string kid = std::string("unknown signing key\nkid ") + std::string(kTokenSentinel) + " not in JWKS";
+  expect(Echo::sentinel, raw, kid, "a token sentinel in the error was not flagged");
+  expect(Echo::none, raw, not_a_token, "fixed error text looked like an echoed token sentinel");
+}
+
 void jwt_fuzz(std::string_view in) {
   // An empty key set: every input is rejected, and the rejection must not echo it.
   static const auth::Jwt spec = [] {
@@ -387,16 +480,18 @@ void jwt_fuzz(std::string_view in) {
   } catch (const std::exception& e) {
     fuzz::fail(std::string("jwt verifier threw: ") + e.what());
   }
-  if (in.size() >= 8 && leaked.find(in) != std::string::npos)
-    fuzz::fail("the verifier echoed the token");
-  constexpr std::string_view sentinel = "SENTINELcrocketauth9f3a7c";
-  if (in.find(sentinel) != std::string_view::npos && leaked.find(sentinel) != std::string::npos)
-    fuzz::fail("the verifier echoed a token sentinel");
+  switch (echo_of(in, leaked)) {
+    case Echo::token: fuzz::fail("the verifier echoed the token");
+    case Echo::sentinel: fuzz::fail("the verifier echoed a token sentinel");
+    case Echo::none: break;
+  }
 }
+
 fuzz::Register jwt_target{{
     .name = "jwt",
     .dict = {"eyJ", ".", "alg", "none", "HS256", "RS256", "ES256", "EdDSA", "{\"keys\":[]}"},
     .run = jwt_fuzz,
+    .setup = jwt_echo_checks,
 }};
 }  // namespace
 #endif

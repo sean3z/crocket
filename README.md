@@ -511,7 +511,7 @@ struct [[= json::rename_all(json::camel_case), = json::deny_unknown_fields]] Sig
 |---|---|---|
 | `json::rename("name")` | member, enumerator, struct | The JSON name. On a struct, it is the struct's `json::tag` value. |
 | `json::rename_all(json::camel_case)` | struct, enum | Names for every member or enumerator without a `rename`: `snake_case`, `camel_case`, `pascal_case`, `kebab_case` or `screaming_snake_case`. |
-| `json::deny_unknown_fields` | struct | A member `T` does not have is 422 `json.unknown_field` instead of being ignored. `Config::json.deny_unknown_fields` turns this on everywhere. |
+| `json::deny_unknown_fields` | struct | A member `T` does not have is 422 `json.unknown_field` instead of being ignored. `Config::json.deny_unknown_fields` turns this on for `Json<T>` request bodies. `Auth<T>` does not use that setting. Annotate the claims struct to reject an unknown claim. |
 | `json::omit_null` | optional member, struct | An empty optional is left out instead of written as `null`. |
 | `json::as_string` | integer member, struct | Written as a string, so JavaScript clients (exact only up to 2^53) see every digit. Reading accepts a string or a number. |
 | `json::unix_seconds`, `json::unix_millis` | `sys_time` member | An integer timestamp instead of RFC 3339. |
@@ -925,8 +925,13 @@ the alg-confusion attack, and a token signed that way does not verify.
 `Auth<>` is the untyped principal: `subject` and `scopes` (the space-separated
 `scope` claim, or an array of strings). `Auth<T>` adds `T claims`, filled from the
 verified payload the same way `Json<T>` reads a body, including `[[= json::rename]]`.
-A missing or mistyped required field is 401 `auth.claims`: the token is valid, but
-it is not the token this route expects. The payload is verified once per request.
+A claim `T` does not declare (`iat`, `nbf`, `jti`, `azp`, `scope`, and any custom
+claim) is ignored. `Config::json.deny_unknown_fields` does not apply here, so
+turning it on does not reject a valid token. `[[= json::deny_unknown_fields]]` on
+`T` still rejects an unknown claim. A missing or mistyped required field is 401
+`auth.claims`: the token is valid, but it is not the token this route expects.
+The payload is verified once per request. JWKS and OpenID discovery documents are
+read as JSON values. Extra fields stay in the document and are not used.
 
 Roles come from `.roles_claim`: a string array, a space-separated string, or a
 dotted path such as `"realm_access.roles"`. On the route, a second annotation needs

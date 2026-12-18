@@ -230,8 +230,11 @@ inline std::uint64_t token_fingerprint(std::string_view s) {
 
 /// Authenticated principal. Write `Auth<>` (that is, `Auth<void>`): subject and
 /// scopes, as before. `Auth<T>` also carries `claims`, read from the verified
-/// token payload with the same reflection as `Json<T>`. A class template needs
-/// the `<>` in a parameter. Requires a managed Authenticator.
+/// token payload with the same reflection as `Json<T>`. A claim `T` does not
+/// declare is ignored, including when `Config::json.deny_unknown_fields` is on:
+/// a token is not a request body. `[[= json::deny_unknown_fields]]` on `T` still
+/// rejects an unknown claim. A class template needs the `<>` in a parameter.
+/// Requires a managed Authenticator.
 template <class Claims = void>
 struct Auth {
   std::string subject;
@@ -339,7 +342,13 @@ struct FromRequest<Auth<Claims>> {
         e.detail = "verifier did not provide claim JSON";
         return std::unexpected(std::move(e));
       }
-      if (auto ok = json::read(r.bearer_material.claims_json, out.claims, r.json_options); !ok) {
+      // iss, exp, scope and the issuer's own claims are not a request body.
+      // Config::json.deny_unknown_fields stays off. An annotation on Claims,
+      // including on a nested struct, still rejects unknown members. The other
+      // ReadOptions (depth, sizes) still come from the request.
+      auto opts = r.json_options;
+      opts.deny_unknown_fields = false;
+      if (auto ok = json::read(r.bearer_material.claims_json, out.claims, opts); !ok) {
         ApiError e = ApiError::unauthorized("auth.claims", "token claims do not match this route");
         e.detail = ok.error().describe();
         return std::unexpected(std::move(e));

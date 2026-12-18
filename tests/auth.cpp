@@ -143,6 +143,15 @@ static std::string jwk_of(const Key& key, std::string_view kid, std::string_view
 
 static std::string jwks_doc(std::string jwk) { return "{\"keys\":[" + std::move(jwk) + "]}"; }
 
+static auto with_extra(std::string object, std::string_view extra) -> std::string {
+  if (object.empty() || object.back() != '}') return object;
+  object.pop_back();
+  object += ',';
+  object += extra;
+  object += '}';
+  return object;
+}
+
 static std::string sign_bytes(const Key& key, std::string_view alg, std::string_view input) {
   EVP_MD_CTX* ctx = EVP_MD_CTX_new();
   const EVP_MD* md = alg == "EdDSA" ? nullptr : EVP_sha256();
@@ -223,6 +232,26 @@ struct OrderClaims {
   std::optional<std::string> email;
   [[= json::rename("given_name")]] std::optional<std::string> given;
 };
+struct RealmAccess {
+  std::vector<std::string> roles;
+};
+struct NestedClaims {
+  std::string tenant;
+  RealmAccess realm_access;
+};
+struct [[= json::deny_unknown_fields]] StrictClaims {
+  std::string tenant;
+};
+struct [[= json::deny_unknown_fields]] StrictRealm {
+  std::vector<std::string> roles;
+};
+struct MixedClaims {
+  std::string tenant;
+  StrictRealm realm_access;
+};
+struct TinyBody {
+  int a = 0;
+};
 
 namespace api {
 [[= http::get("/me")]]
@@ -236,6 +265,22 @@ auto me(Auth<> auth) -> std::string {
 auto orders(Auth<OrderClaims> auth) -> std::string {
   return auth.claims.tenant + " " + auth.claims.email.value_or("-") + " " + auth.claims.given.value_or("-");
 }
+[[= http::get("/nested")]]
+auto nested_claims(Auth<NestedClaims> auth) -> std::string {
+  std::string s = auth.claims.tenant;
+  for (auto& role : auth.claims.realm_access.roles) s += " " + role;
+  return s;
+}
+[[= http::get("/strict-claims")]]
+auto strict_claims(Auth<StrictClaims> auth) -> std::string { return auth.claims.tenant; }
+[[= http::get("/mixed-claims")]]
+auto mixed_claims(Auth<MixedClaims> auth) -> std::string {
+  std::string s = auth.claims.tenant;
+  for (auto& role : auth.claims.realm_access.roles) s += " " + role;
+  return s;
+}
+[[= http::post("/tiny")]]
+auto tiny(Json<TinyBody> body) -> std::string { return std::to_string(body.value.a); }
 [[= http::get("/admin"), = auth::require("admin")]]
 auto admin() -> std::string { return "admin"; }
 [[= http::get("/both"), = auth::require("admin", "ops")]]
@@ -654,6 +699,101 @@ int main() {
     auto kc = mint(rsa, "RS256", "rsa-1", payload(exp, R"("realm_access":{"roles":["admin"]})"));
     CHECK_EQ(hn.get("/admin").bearer(kc).dispatch().status, 200);
     CHECK(contains(hn.get("/me").bearer(kc).dispatch().body, "!admin"));
+  }
+
+  section("deny_unknown_fields and external auth documents");
+  {
+    // A real token, JWKS and discovery document all carry members the app does
+    // not declare. The global request-body setting must not turn those into 401s.
+    auto jwk = with_extra(jwk_of(rsa, "rsa-1", "RS256"),
+                          R"("use":"sig","key_ops":["verify"],"x5c":["MII"],"x5t":"abc","x5t#S256":"def")");
+    auto doc = with_extra(jwks_doc(std::move(jwk)), R"("comment":"not a key")");
+    Config cfg;
+    cfg.profile = Profile::Dev;
+    cfg.json.deny_unknown_fields = true;
+    Harness h(jwt_inline(doc), cfg);
+
+    auto issued = now_s() - 30;
+    auto extra = std::format(
+        R"("tenant":"acme","email":"a@b.c","given_name":"Ada","roles":["admin"],)"
+        R"("iat":{},"nbf":{},"jti":"tok-1","azp":"orders-spa","scope":"orders:read",)"
+        R"("custom":{{"plan":"pro"}},"realm_access":{{"roles":["admin","ops"],"extra":true}})",
+        issued, issued);
+    auto tok = mint(rsa, "RS256", "rsa-1", payload(exp, extra));
+    auto clean = std::format(
+        R"("tenant":"acme","email":"a@b.c","given_name":"Ada","roles":["admin"],)"
+        R"("iat":{},"nbf":{},"jti":"tok-1","azp":"orders-spa","scope":"orders:read",)"
+        R"("custom":{{"plan":"pro"}},"realm_access":{{"roles":["admin","ops"]}})",
+        issued, issued);
+    auto clean_tok = mint(rsa, "RS256", "rsa-1", payload(exp, clean));
+
+    auto me = h.get("/me").bearer(tok).dispatch();
+    CHECK_EQ(me.status, 200);
+    CHECK_EQ(me.body, std::string("alice orders:read !admin"));
+    auto orders = h.get("/orders").bearer(tok).dispatch();
+    CHECK_EQ(orders.status, 200);
+    CHECK_EQ(orders.body, std::string("acme a@b.c Ada"));
+    auto nested = h.get("/nested").bearer(tok).dispatch();
+    CHECK_EQ(nested.status, 200);
+    CHECK_EQ(nested.body, std::string("acme admin ops"));
+
+    auto missing = h.get("/orders").bearer(mint(rsa, "RS256", "rsa-1", payload(exp, R"("email":"a@b.c")"))).dispatch();
+    CHECK_EQ(missing.status, 401);
+    CHECK_EQ(missing.error_code, std::string_view("auth.claims"));
+    CHECK(contains(missing.body, "required field is missing"));
+
+    auto strict = h.get("/strict-claims").bearer(tok).dispatch();
+    CHECK_EQ(strict.status, 401);
+    CHECK_EQ(strict.error_code, std::string_view("auth.claims"));
+    CHECK(contains(strict.body, "field '/iss'"));
+    auto mixed_bad = h.get("/mixed-claims").bearer(tok).dispatch();
+    CHECK_EQ(mixed_bad.status, 401);
+    CHECK_EQ(mixed_bad.error_code, std::string_view("auth.claims"));
+    CHECK(contains(mixed_bad.body, "field '/realm_access/extra'"));
+    auto mixed_ok = h.get("/mixed-claims").bearer(clean_tok).dispatch();
+    CHECK_EQ(mixed_ok.status, 200);
+    CHECK_EQ(mixed_ok.body, std::string("acme admin ops"));
+
+    auto unknown = h.client->post("/tiny").json(R"({"a":1,"z":true})").dispatch();
+    CHECK_EQ(unknown.status, 422);
+    CHECK_EQ(unknown.error_code, std::string_view("json.unknown_field"));
+    auto known = h.client->post("/tiny").json(R"({"a":7})").dispatch();
+    CHECK_EQ(known.status, 200);
+    CHECK_EQ(known.body, std::string("7"));
+
+    Config plain;
+    plain.profile = Profile::Dev;
+    Harness off(jwt_inline(doc), plain);
+    auto still_strict = off.get("/strict-claims").bearer(tok).dispatch();
+    CHECK_EQ(still_strict.status, 401);
+    CHECK_EQ(still_strict.error_code, std::string_view("auth.claims"));
+    CHECK_EQ(off.get("/orders").bearer(tok).dispatch().body, std::string("acme a@b.c Ada"));
+
+    JwksServer server;
+    server.start();
+    auto issuer = server.url("");
+    {
+      std::lock_guard lk(server.mu);
+      server.jwks = doc;
+      server.oidc = std::format(
+          R"({{"issuer":"{}","authorization_endpoint":"{}/auth","token_endpoint":"{}/token",)"
+          R"("userinfo_endpoint":"{}/userinfo","jwks_uri":"{}","scopes_supported":["openid","email"],)"
+          R"("response_types_supported":["code"],"subject_types_supported":["public"],)"
+          R"("id_token_signing_alg_values_supported":["RS256"],"claims_supported":["sub","email"]}})",
+          issuer, issuer, issuer, issuer, server.url("/jwks"));
+    }
+    auto discovered = auth::Jwt::oidc(issuer, std::string(kAudience));
+    discovered.refresh = 30s;
+    discovered.cache_entries = 0;
+    Harness live(std::move(discovered), cfg);
+    CHECK(wait_ready(live.app));
+    auto live_tok = mint(
+        rsa, "RS256", "rsa-1",
+        std::format(R"({{"iss":"{}","aud":"{}","sub":"alice","exp":{},"tenant":"acme","email":"a@b.c",)"
+                    R"("roles":[],"iat":{},"jti":"disc","scope":"orders:read"}})",
+                    issuer, kAudience, exp, issued));
+    CHECK_EQ(live.get("/orders").bearer(live_tok).dispatch().body, std::string("acme a@b.c -"));
+    CHECK_EQ(live.get("/me").bearer(live_tok).dispatch().body, std::string("alice orders:read"));
   }
 
   section("OpenAPI and gRPC");

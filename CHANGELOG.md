@@ -17,6 +17,14 @@ The release job attaches the SBOM files when a GitHub Release for the tag
 already exists.
 
 ### Fixed
+- **JWT claims and `deny_unknown_fields`.** `Config::json.deny_unknown_fields`
+  applies to `Json<T>` request bodies. `Auth<T>` reads a token with that flag
+  off, so `iss`, `exp`, `scope` and other claims the struct does not declare
+  are ignored instead of failing the request with 401 `auth.claims`. A claims
+  struct annotated with `json::deny_unknown_fields` still rejects unknown
+  claims. JWKS and OpenID discovery documents are parsed as JSON values and
+  were already unaffected
+  ([#93](https://github.com/sean3z/crocket/pull/93)).
 - **Races in `sync_wait`, the HTTP client, and shutdown.** `sync_wait` writes
   the result on the thread that finishes the coroutine; the waiting thread
   reads it. A release store publishes that write. A worker does not resume

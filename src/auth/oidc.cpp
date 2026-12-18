@@ -155,6 +155,8 @@ std::expected<Fetched, std::string> http_get(std::string_view url, std::string_v
 }
 
 std::expected<std::string, std::string> parse_discovery(std::string_view json, std::string_view expected_issuer) {
+  // External document, parsed as a value. authorization_endpoint and the rest
+  // stay unread. Config::json.deny_unknown_fields is a request-body setting.
   auto doc = json::parse(json);
   if (!doc || !doc->is_object()) return std::unexpected("openid-configuration is not a JSON object");
   auto* iss = doc->find("issuer");

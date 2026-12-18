@@ -89,6 +89,13 @@ already exists.
   ([#66](https://github.com/sean3z/crocket/pull/66)).
 
 ### Changed
+- **Database pool startup.** `db::Pool` opens its connections at the same time,
+  up to 32 at once. Over a slow network the wait is one round trip for each
+  wave of connections. A bad password or an unreachable database still throws
+  during construction, and the message is the one libpqxx reported.
+  Connections that had already opened are closed, and the threads that opened
+  them are joined. Pool size, the checkout wait, and `/readyz` are unchanged
+  ([#91](https://github.com/sean3z/crocket/pull/91), closes [#59](https://github.com/sean3z/crocket/issues/59)).
 - **Fewer allocations in the JSON reader.** The duplicate-key set keeps views
   into the input and copies only a key that had escapes. `skip()` no longer
   allocates per member. Arrays and objects are allocated once at their exact

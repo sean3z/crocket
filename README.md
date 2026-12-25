@@ -234,11 +234,11 @@ curl localhost:8000/hello/Rocketeer/42   # Hello, 42 year old named Rocketeer!
 or run it by hand:
 
 ```sh
-docker run --rm -it -v "$PWD:/src" -p 8000:8000 ghcr.io/sean3z/crocket-toolchain:gcc-16.2 ./dev run hello
+docker run --rm -it -v "$PWD:/src" -e CROCKET_HOST=0.0.0.0 -p 127.0.0.1:8000:8000 ghcr.io/sean3z/crocket-toolchain:gcc-16.2 ./dev run hello
 ```
 
-(`./dev run` uses the dev profile, which listens on 127.0.0.1; inside a container use
-`./dev check` and run `build/crocket_hello` to listen on 0.0.0.0.)
+`./dev run` binds to loopback by default. `CROCKET_HOST` lets Docker reach the server
+inside the container, while `-p` keeps the published port local to the host.
 
 ## Rocket, in C++
 

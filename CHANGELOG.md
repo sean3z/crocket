@@ -13,8 +13,9 @@ from outside the project, for example
 
 ## [Unreleased]
 
-The release job attaches the SBOM files when a GitHub Release for the tag
-already exists.
+## [0.5.4] - 2026-12-30
+
+Idle connections that let the load balancer close first, a `Date` header on every response, fixes for the races ThreadSanitizer found, crocket as a CMake package, and a JSON reader that makes less than half as many allocations.
 
 ### Fixed
 - **JWT claims and `deny_unknown_fields`.** `Config::json.deny_unknown_fields`
@@ -447,7 +448,8 @@ The first tagged release: the stable channel starts here.
 - Metrics: 504 deadline responses are labeled with their matched route instead of
   `<unmatched>` ([#30](https://github.com/sean3z/crocket/pull/30)).
 
-[Unreleased]: https://github.com/sean3z/crocket/compare/0.5.3...HEAD
+[Unreleased]: https://github.com/sean3z/crocket/compare/0.5.4...HEAD
+[0.5.4]: https://github.com/sean3z/crocket/compare/0.5.3...0.5.4
 [0.5.3]: https://github.com/sean3z/crocket/compare/0.5.2...0.5.3
 [0.5.2]: https://github.com/sean3z/crocket/compare/0.5.1...0.5.2
 [0.5.1]: https://github.com/sean3z/crocket/compare/0.4.0...0.5.1
